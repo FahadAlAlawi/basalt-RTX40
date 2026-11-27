@@ -303,7 +303,7 @@ def tokenizer_of(files: dict):
 def drop_sidecar_vision(cfg: dict) -> None:
     """Only a sidecar encoder holds VRAM before the first request; `dynamic` encodes inside the engine, which the
     request loads first anyway."""
-    if not cfg.get("vision") or cfg["vision"].get("mode") == "dynamic":
+    if not cfg.get("vision") or cfg["vision"].get("mode") == "dynamic" or cfg["vision"].get("in_engine"):
         return
     print(tagged("warning", "lazy loading drops a sidecar image encoder, vision off; --vision dynamic stays on"), flush=True)
     del cfg["vision"]
@@ -381,7 +381,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
             print(line, flush=True)
         if cfg.get("vision"):
             mode = cfg["vision"].get("mode")
-            if mode == "dynamic":
+            if mode == "dynamic" or cfg["vision"].get("in_engine"):
                 vision = EngineVision(cfg["vision"])
             else:
                 vision = Vision(cfg["vision"], log=cfg.get("log"), env=vision_env(env, mode), start=not multi)

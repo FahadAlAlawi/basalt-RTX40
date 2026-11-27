@@ -37,6 +37,7 @@
 #include "models/inkling2/caches.hpp"
 #include "models/inkling2/cpu_experts.hpp"
 #include "models/inkling2/dspark.hpp"   // DSPARK HOOK
+#include "models/inkling2/zha_state.hpp"
 #include "models/inkling2/expert_map.hpp"
 #include "models/inkling2/fill_drain.hpp"
 #include "models/inkling2/model.hpp"
@@ -95,6 +96,8 @@ struct Scratch {
     float *mix_ = nullptr, *msg_ = nullptr, *ctrl_scr_ = nullptr, *nrm_ = nullptr, *y_ = nullptr;
     float *q_ = nullptr, *r_ = nullptr, *sink_ = nullptr, *o_ = nullptr, *resid_ = nullptr, *fin_ = nullptr;
     void* att_scr_ = nullptr;
+    void *zha_k_f16_ = nullptr, *zha_v_f16_ = nullptr;
+    float *zha_att_out_ = nullptr, *zha_gate_out_ = nullptr;
     void* xq_[3] = {};                       // the products' q8_1 inputs of the hidden width
     float* deq_[3] = {};                     // the same inputs dequantized to fp32, for a BF16 trunk's projections
     void* xh_ = nullptr;                     // the MLP input as the experts' activation rows
@@ -202,7 +205,13 @@ struct Shared {
         x.y_ = f(R * kProj);
         x.q_ = f(R * kHeads * kHeadDim); x.r_ = f(R * kHeads * kRel); x.sink_ = f(R * kHeads);
         x.o_ = f(R * E); x.resid_ = f(R * E); x.fin_ = f(R * E);
-        x.att_scr_ = alloc(attention_decode_scratch(max_rows, std::max<int64_t>(ctx, g.window)));
+        x.att_scr_ = alloc(attention_decode_scratch(max_rows, m.zha_on() ? (int64_t) g.window : std::max<int64_t>(ctx, g.window)));
+        if (m.zha_on()) {
+            x.zha_k_f16_ = alloc((size_t) R * kKvHeads * kHeadDim * 2);
+            x.zha_v_f16_ = alloc((size_t) R * kKvHeads * kHeadDim * 2);
+            x.zha_att_out_ = f(R * kHeads * kHeadDim);
+            x.zha_gate_out_ = f(R * kHeads * kHeadDim);
+        }
         for (void*& q : x.xq_) q = alloc(bk::native_q8_1_bytes((int) E, max_rows));
         for (float*& d : x.deq_) d = f(R * E);
         x.xh_ = alloc((size_t) R * E * 2);
@@ -528,8 +537,14 @@ public:
             err = "the session stream failed during initialization";
             return false;
         }
-        if (!dspark_.init(m_.dspark(), g_, m_.context(), call_rows, sh_->tap, m_.flags().diag_dump,   // DSPARK HOOKS
-                          m_.cache_int8(), err))
+        if (m_.zha_on()) {
+            zha_ = std::make_unique<ZhaSession>();
+            if (!zha_->init(m_.zha(), g_, m_.context(),
+                            [this](uint64_t need, uint64_t& freed) { return m_.demote(need, freed); }, err))
+                return false;
+        }
+        if (!dspark_.init(m_.dspark(), g_, m_.context(), std::max(call_rows, kPromptChunk), sh_->tap, m_.flags().diag_dump,   // DSPARK HOOK
+                          elastic_.empty() ? 0 : core::kElasticKvBase, err, m_.zha_on()))
             return false;
         count_backed();
         // without the pool the caches back the whole context at start, held; with it nothing until a conversation comes
@@ -609,6 +624,7 @@ public:
     model::Result decode_kept(model::ModelSession* const* sessions, const int* kept, int n) override {
         for (int i = 0; i < n; ++i) {
             Session& s = *static_cast<Session*>(sessions[i]);
+            if (s.zha_ && kept[i] >= 0) s.zha_->commit_decode(s.cur_pos0_ + kept[i]);
             if (s.win_rows_ > 0) s.fold_rows(std::clamp(kept[i] - s.win_off_, 0, s.win_rows_));
             for (const BatchSeg& b : batch_segs_)   // a batch's: on this session, its leader
                 if (b.s == &s) fold_rows(std::clamp(kept[i], 0, b.rows), nullptr, b.row0);
@@ -815,7 +831,7 @@ public:
                     if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "inkling2: the session stream failed"};
                     place.unlock();
                 }
-                res = sh_->prompt->read(q, hist_, vc_, dspark_, stream_, prepare);
+                res = sh_->prompt->read(q, hist_, vc_, dspark_, zha_.get(), stream_, prepare);
                 if (grid == 0) {   // the call's own yield and progress
                     stale_ = !res.ok();
                     if (!res.ok()) hist_.resize((size_t) r.pos);
@@ -884,7 +900,7 @@ public:
         if (sh_->prompt && n_rows > kChunkRead) {
             PromptRunner::Prepare prepare;
             if (heat_tally_) prepare = [&] { return recall_loan(pos); };
-            const model::Result res = sh_->prompt->read_rows(rows, n_rows, pos, g_.image_token, hist_, vc_, dspark_, stream_, prepare);
+            const model::Result res = sh_->prompt->read_rows(rows, n_rows, pos, g_.image_token, hist_, vc_, dspark_, zha_.get(), stream_, prepare);
             stale_ = !res.ok();
             if (!res.ok()) hist_.resize((size_t) pos);
             return res;
@@ -1318,7 +1334,16 @@ public:
     bool recall_loan(int64_t at) {
         if (m_.wedged()) return false;
         if (m_.loaned() > 0 && !settle_hits()) return false;
-        return m_.recall_loan(stream_, at < 0 ? std::string("prompt loan recall at sleep") : "prompt loan recall at " + std::to_string(at));
+        if (!m_.recall_loan(stream_, at < 0 ? std::string("prompt loan recall at sleep") : "prompt loan recall at " + std::to_string(at)))
+            return false;
+        if (at >= 0 && m_.copies() && !m_.lent() && m_.promoted() < m_.spill().spilled) {
+            const int64_t before = m_.card_copies();
+            m_.sync_room();
+            m_.promote(m_.held_free(1024ull << 20));
+            m_.note_shortage("post-loan promote");
+            m_.log_copy_change("post-loan promote", before);
+        }
+        return !m_.wedged();
     }
     Served served(int l, int e) const {
         if (m_.on_card(l, e)) return Served::Card;
@@ -1560,9 +1585,10 @@ public:
     }
     std::string info_words() const override {
         const std::string n = std::to_string(expert_pairs() - m_.spill().spilled);
-        uint64_t ram = 0;
-        for (int l = 0; l < g_.n_layers; ++l) ram += (uint64_t) m_.layer(l).n_spill * m_.layer(l).expert_stride;
-        return "expert_slots=" + n + " expert_slots_primary=" + n + " ram_experts_mib=" + std::to_string(ram >> 20) + (m_.cache_nvfp4() ? " kv=nvfp4 " : m_.cache_int8() ? " kv=int8 " : m_.cache_fp8() ? " kv=fp8 " : " kv=fp16 ") +
+        const uint64_t ram = m_.ram_experts_bytes();
+        return "expert_slots=" + n + " expert_slots_primary=" + n + " ram_experts_mib=" + std::to_string(ram >> 20) +
+               (m_.mmap_experts_bytes() > 0 ? " mmap_experts_mib=" + std::to_string(m_.mmap_experts_bytes() >> 20) : "") +
+               (m_.cache_int8() ? " kv=int8 " : m_.cache_fp8() ? " kv=fp8 " : " kv=fp16 ") +
                program::spill_words({0, expert_pairs(), 0});
     }
 
@@ -1731,6 +1757,7 @@ private:
         };
         if (has_prev_guess && !defer_guess) launch_guess_prefetch();
         // convolutions, clips, caches (the attention prepares them)
+        const bool use_zha = !c.ring && zha_ != nullptr;
         ap.pos = x.pos_d_;
         ap.full = full;
         ap.k_conv = w.k_conv;
@@ -1744,14 +1771,11 @@ private:
         ap.log_alpha = g_.log_alpha;
         ap.k_ring = c.k_ring;
         ap.v_ring = c.v_ring;
-        ap.k_cache = c.k;
-        ap.v_cache = c.v;
-        ap.cap = c.cap;
-        const bool use_fp8 = m_.cache_fp8() || (m_.cache_nvfp4() && c.ring);
-        const bool use_nvfp4 = m_.cache_nvfp4() && !c.ring;
-        ap.fp8 = use_fp8;
-        ap.int8 = m_.cache_int8();
-        ap.nvfp4 = use_nvfp4;
+        ap.k_cache = use_zha ? x.zha_k_f16_ : c.k;
+        ap.v_cache = use_zha ? x.zha_v_f16_ : c.v;
+        ap.cap = use_zha ? kDecodeRows : c.cap;
+        ap.fp8 = use_zha ? false : m_.cache_fp8();
+        ap.int8 = use_zha ? false : m_.cache_int8();
         ap.q = x.q_;
         ap.r = x.r_;
         ap.sink = x.sink_;
@@ -1782,7 +1806,19 @@ private:
                 previous = kMmaDeepMinKeys - 1;
             aa.min_full_keys = previous + 2 - rows;
         }
-        attention_window(ap, aa, rows, c.ring ? (int64_t) g_.window : full_keys, x.att_scr_, k.stream);
+        if (use_zha) {
+            decode_prepare(ap, rows, k.stream);
+            if (zha_err_.empty()) {
+                if (!zha_->attend(v.slot, x.q_, x.r_, x.sink_, x.zha_k_f16_, x.zha_v_f16_, kDecodeRows, cur_pos0_, rows,
+                                  w.rel_table_t, x.zha_att_out_, k.stream, zha_err_)) {
+                    return;
+                }
+                attn_gate(x.zha_att_out_, ap.yq, rows, x.zha_gate_out_, k.stream, ap.ldq);
+                bk::native_quantize_q8_1(x.zha_gate_out_, x.xo_, kOutRows, rows, k.stream);
+            }
+        } else {
+            attention_window(ap, aa, rows, c.ring ? (int64_t) g_.window : full_keys, x.att_scr_, k.stream);
+        }
         if (has_prev_guess && defer_guess) launch_guess_prefetch();
         bk::native_q8_planes_mmvq(w.out, x.xo_, x.o_, kOutRows, E, rows, k.stream);
         // a wider window: the experts this visit took in the window before into L2 on the side stream, while the glue
@@ -1862,7 +1898,8 @@ private:
         if (g_.n_expert == 128 && rows <= kDecodeRows) {
             router_select_plan(x.rlog_, w.router_bias, rows, g_.n_used, g_.n_expert, g_.expert_scale, ids, x.rw_,
                                w.blob_table, x.ex_ptr_, x.ex_start_, x.ex_ng_, x.ex_dst_, x.ex_tok_, k.stream,
-                               k.ex_tally + (size_t) l * g_.n_expert, k.rec_blobs + (size_t) vi * kAheadExperts, k.rec_n + vi);
+                               k.ex_tally + (size_t) l * g_.n_expert, k.rec_blobs + (size_t) vi * kAheadExperts, k.rec_n + vi,
+                               m_.flags().route.prior);
         } else {
             basalt::kernels::moe_plan(ids, rows, g_.n_used, g_.n_expert, w.blob_table, x.ex_ptr_, x.ex_start_, x.ex_ng_, x.ex_dst_, x.ex_tok_, k.stream,
                      k.ex_tally + (size_t) l * g_.n_expert, k.rec_blobs + (size_t) vi * kAheadExperts, k.rec_n + vi);
@@ -1959,6 +1996,8 @@ private:
         cpu_ = cpu_layers();
         if (cpu_) sh_->cpu->wake();
         tally_dirty_ = true;
+        cur_pos0_ = pos0;
+        if (zha_) graphed = false;
         if (!layers(rows, head, stage(tokens, emb, rows, pos0, nullptr), err, graphed) || !check(err)) return false;
         dspark_.note(pos0, rows);   // DSPARK HOOK: the host's record of the rows the drafter took
         return true;
@@ -2021,9 +2060,14 @@ private:
     // window (its first runs direct, outside a capture).
     bool layers(int rows, int head, int64_t full_keys, std::string& err, bool graphed = true) {
         if (!drop_stale_read_ahead(err)) return false;
+        zha_err_.clear();
         if (!graphed) {
             window_cold_ = true;
             body(rows, head, full_keys);
+            if (!zha_err_.empty()) {
+                err = std::move(zha_err_);
+                return false;
+            }
             return true;
         }
         const Shape key{cpu_, ((uint64_t) full_keys << 16) | ((uint64_t) head << 8) | (uint64_t) rows};
@@ -2478,6 +2522,9 @@ private:
     int64_t backed_ = 0;
     bool holding_ = false;        // the slot holds a conversation, counted in InklingModel::slots_holding
     uint64_t graph_room_ = 0;     // its window graphs' bytes counted in the room while it does (the slots past the first)
+    std::unique_ptr<ZhaSession> zha_;
+    int64_t cur_pos0_ = 0;
+    std::string zha_err_;
     int32_t *pick_ = nullptr, *pick_h_ = nullptr, *io_h_ = nullptr;
     int32_t *pick_all_ = nullptr, *pick_all_h_ = nullptr;   // a greedy batch window's picks of every row (the leader's)
     cudaEvent_t stage_ev_[kStage] = {};

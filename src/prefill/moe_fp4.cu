@@ -43,6 +43,7 @@ void ck(cudaError_t e, const char* what) {
     }
 }
 
+#if BASALT_CUDA_CC >= 100
 __device__ __forceinline__ uint32_t smem_addr(const void* p) { return (uint32_t) __cvta_generic_to_shared(p); }
 
 __device__ __forceinline__ void ldmatrix_x4(unsigned& r0, unsigned& r1, unsigned& r2, unsigned& r3, unsigned addr) {
@@ -1517,6 +1518,7 @@ size_t a4_bytes(int64_t rows, int64_t cols, int experts) {
 size_t scale_count(int64_t rows, int experts) {
     return (size_t) ((rows + kTileTokens - 1) / kTileTokens + experts) * kTileTokens;
 }
+size_t token_bytes(int64_t tokens, int64_t cols) { return (size_t) tokens * (size_t) (cols / 2 + cols / 16); }
 
 void plan(const int32_t* bounds, int n, int32_t* tile_off, void* stream) {
     plan_kernel<<<1, 32, 0, (cudaStream_t) stream>>>(bounds, n, tile_off);

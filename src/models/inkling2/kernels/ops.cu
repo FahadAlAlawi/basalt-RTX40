@@ -546,6 +546,8 @@ __global__ void __launch_bounds__(32) expert_read_ahead_kernel(const unsigned lo
             const char* src = (const char*) blobs[i] + ro;
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900   // no bulk prefetch below 9.0: a line at a time
             for (uint64_t q = 0; q < take; q += 128) asm volatile("prefetch.global.L2 [%0];" ::"l"(src + q));
+#else
+            asm volatile("cp.async.bulk.prefetch.L2.global [%0], %1;" ::"l"(src), "r"((unsigned) take) : "memory");
 #endif
             last = src + take - 16;
             o += take;
@@ -743,7 +745,8 @@ router_select_plan_kernel(const float* __restrict__ logits, const float* __restr
                           const unsigned long long* __restrict__ blobs, unsigned long long* __restrict__ ptr,
                           int32_t* __restrict__ start, int32_t* __restrict__ n_groups, int32_t* __restrict__ dst,
                           int32_t* __restrict__ tok, uint32_t* __restrict__ tally,
-                          unsigned long long* __restrict__ rec_blobs, int32_t* __restrict__ rec_n) {
+                          unsigned long long* __restrict__ rec_blobs, int32_t* __restrict__ rec_n,
+                          float cache_bias) {
     constexpr int NE = 128;
     __shared__ unsigned long long blob[NE];
     __shared__ unsigned long long gblob[NE];
@@ -762,7 +765,7 @@ router_select_plan_kernel(const float* __restrict__ logits, const float* __restr
 
     const float sc_raw = 1.f / (1.f + expf(-logits[e]));
     const float sc = isnan(sc_raw) ? 0.f : sc_raw;
-    const float b_raw = sc_raw + my_bias;
+    const float b_raw = sc_raw + my_bias + (my_blob ? cache_bias : 0.f);
     const float b = isnan(b_raw) ? -INFINITY : b_raw;
     sb[e] = b;
     __syncthreads();
@@ -838,7 +841,8 @@ router_select_plan_multi_kernel(const float* __restrict__ logits, const float* _
                                 const unsigned long long* __restrict__ blobs, unsigned long long* __restrict__ ptr,
                                 int32_t* __restrict__ start, int32_t* __restrict__ n_groups, int32_t* __restrict__ dst,
                                 int32_t* __restrict__ tok, uint32_t* __restrict__ tally,
-                                unsigned long long* __restrict__ rec_blobs, int32_t* __restrict__ rec_n) {
+                                unsigned long long* __restrict__ rec_blobs, int32_t* __restrict__ rec_n,
+                                float cache_bias) {
     constexpr int NE = 128;
     __shared__ unsigned long long blob[NE];
     __shared__ unsigned long long gblob[NE];
@@ -852,8 +856,9 @@ router_select_plan_multi_kernel(const float* __restrict__ logits, const float* _
 
     const int tid = threadIdx.x, w = tid >> 5, lane = tid & 31;
     if (tid < NE) {
-        blob[tid] = blobs[tid];
-        sbias[tid] = bias[tid];
+        const unsigned long long b = blobs[tid];
+        blob[tid] = b;
+        sbias[tid] = bias[tid] + (b ? cache_bias : 0.f);
         count[tid] = 0;
     }
     for (int j = tid; j < 8 * NE; j += 256) wcnt[j] = 0;
@@ -984,16 +989,18 @@ router_select_plan_multi_kernel(const float* __restrict__ logits, const float* _
 void router_select_plan(const float* logits, const float* bias, int rows, int k, int n_expert, float weight_scale,
                         int32_t* ids, float* weights, const unsigned long long* blobs, unsigned long long* ptr,
                         int32_t* start, int32_t* n_groups, int32_t* dst, int32_t* tok, void* stream,
-                        uint32_t* tally, unsigned long long* rec_blobs, int32_t* rec_n) {
+                        uint32_t* tally, unsigned long long* rec_blobs, int32_t* rec_n, float cache_bias) {
     if (rows <= 0) return;
     if (n_expert != 128 || rows * k > kMaxPairs || k > 16)
         throw std::runtime_error("inkling2 router_select_plan: unsupported geometry");
     if (rows == 1) {
         bk::launch_pdl(router_select_plan_kernel, dim3(1), dim3(128), 0, (cudaStream_t) stream, logits, bias, k,
-                       weight_scale, ids, weights, blobs, ptr, start, n_groups, dst, tok, tally, rec_blobs, rec_n);
+                       weight_scale, ids, weights, blobs, ptr, start, n_groups, dst, tok, tally, rec_blobs, rec_n,
+                       cache_bias);
     } else {
         bk::launch_pdl(router_select_plan_multi_kernel, dim3(1), dim3(256), 0, (cudaStream_t) stream, logits, bias, rows, k,
-                       weight_scale, ids, weights, blobs, ptr, start, n_groups, dst, tok, tally, rec_blobs, rec_n);
+                       weight_scale, ids, weights, blobs, ptr, start, n_groups, dst, tok, tally, rec_blobs, rec_n,
+                       cache_bias);
     }
     check("router_select_plan");
 }

@@ -6,6 +6,7 @@
 #include "basalt/log.hpp"
 #include "basalt/kernels/window_segs.hpp"
 #include "basalt/model/flags.hpp"
+#include "basalt/model/route_flags.hpp"
 #include "basalt/program/options.hpp"
 #include "models/inkling2/dspark.hpp"   // DSPARK HOOK
 #include "models/inkling2/meta.hpp"
@@ -61,6 +62,7 @@ public:
             o.kv = args.next("--kv");
             return true;
         }
+        if (model::parse_route_flag(a, args, o.route, code)) return true;
         return dspark_parse_flag(a, args, o);   // DSPARK HOOK
     }
 
@@ -69,6 +71,7 @@ public:
             basalt::log::error("basalt inkling2", "--kv %s: the attention caches are fp16 (the default), fp8, int8 or nvfp4", o.kv.c_str());
             return 2;
         }
+        if (const std::optional<int> c = model::finish_route_flags(o, 8, 0.08f, "basalt inkling2")) return c;
         dspark_finish_flags(o);   // DSPARK HOOK
         return std::nullopt;
     }

@@ -133,12 +133,9 @@ private:
 /// when it has one this engine does not run.
 model::Result dspark_plan(const Pack& pack, core::LoadPlan& reads, int file, int device, std::unique_ptr<DsparkWeights>& out);
 
-/// The device bytes a session's drafter holds of its own (its rings and its steps' scratch; 0 without a drafter), the shared
-/// tap and its full layers' caches aside.
-uint64_t dspark_session_bytes(const Pack& pack);
-/// The KV pool bytes the drafter's full layers of one session take at `positions` positions, each cache's allocation
-/// granules of `gran` bytes counted whole (0 for a drafter without per-position cells); `int8`: its full layers' int8 caches.
-uint64_t dspark_pool_bytes(const Pack& pack, int64_t positions, uint64_t gran, bool int8);
+/// The device bytes a session's drafter takes for `context` positions with a tap of `tap_rows` rows (0 without a drafter).
+/// When `bounded_full` is true, the full-attention layer uses a bounded ring instead of growing with `context`.
+uint64_t dspark_session_bytes(const Pack& pack, int64_t context, bool bounded_full = false);
 /// The tap of `tap_rows` rows: the target's features of a call's rows, which every session's commit reads (one shared).
 uint64_t dspark_tap_bytes(int tap_rows);
 
@@ -153,11 +150,11 @@ public:
     /// `w` null: no drafter. `context` the session's positions; `tap_rows` the most rows one forward fills the tap with.
     /// `dump` (--diag-dump's directory, may be empty): every committed run's features and the first blocks' outputs (their
     /// final rows, every draft's logits, the drafts) go to dspark.bin there in order, to replay against a reference.
-    /// `tap`: the shared tap of `tap_rows` rows (dspark_tap_bytes). The full layers' caches reserve the context and back
-    /// nothing at start, growing with the target's (ensure).
-    /// `int8`: the full layers' K and V by the int8 cache's quantization rule (with --kv int8), in the drafter's own dense layout; the rings stay fp16.
+    /// `tap`: the shared tap of `tap_rows` rows (dspark_tap_bytes). `backed` > 0: the full layers' caches reserve the context and
+    /// back only the cells of the first `backed` positions (and a block past them), growing with the target's (ensure).
+    /// `bounded_full`: cap any non-SWA layer at a fixed ring (kDsFullCapZha) so long contexts fit in small VRAM.
     bool init(const DsparkWeights* w, const Geometry& g, int64_t context, int tap_rows, float* tap, const std::string& dump,
-              bool int8, std::string& err);
+              int64_t backed, std::string& err, bool bounded_full = false);
     bool on() const { return w_ != nullptr || df2_ != nullptr; }
     bool dumping() const { return dump_ != nullptr; }
     /// The tap slot visit `visit` fills with its input rows, or -1.
@@ -228,6 +225,7 @@ private:
         uint16_t *k = nullptr, *v = nullptr;   ///< fp16 [cap][kv heads][head width], position p at cell p % cap
         basalt::kernels::KvInt8 q8;            ///< or the int8 cache (`q8.k` set; `k`, `v` null)
         int64_t cap = 0;
+        int64_t window = 0;
         bool ring = false;
     };
     void* dev(size_t bytes, bool& ok);

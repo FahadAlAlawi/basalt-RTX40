@@ -237,6 +237,9 @@ __device__ __forceinline__ void kv_read_ahead(const MixNorm& a) {
             const float* ring = which == 0 ? a.ring_k : which == 1 ? a.ring_v : a.ring_a;
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900   // no bulk prefetch below 9.0: a line at a time
             for (int q = 0; q < w * 4; q += 128) asm volatile("prefetch.global.L2 [%0];" ::"l"((const char*) (ring + (size_t) (pj % kConvRing) * w) + q));
+#else
+            asm volatile("cp.async.bulk.prefetch.L2.global [%0], %1;" ::"l"(ring + (size_t) (pj % kConvRing) * w), "r"((unsigned) (w * 4))
+                         : "memory");
 #endif
         }
     }
@@ -255,6 +258,8 @@ __device__ __forceinline__ void kv_read_ahead(const MixNorm& a) {
         const uint64_t take = u64_min(kPiece, end - start);
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900   // no bulk prefetch below 9.0: a line at a time
         for (uint64_t q = 0; q < take; q += 128) asm volatile("prefetch.global.L2 [%0];" ::"l"(base + start + q));
+#else
+        asm volatile("cp.async.bulk.prefetch.L2.global [%0], %1;" ::"l"(base + start), "r"((unsigned) take) : "memory");
 #endif
     }
 }
@@ -855,6 +860,9 @@ __global__ void __launch_bounds__(256) moe_finish_kernel(MoeFinish a) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900   // no bulk prefetch below 9.0: a line at a time
             for (int q = 0; q < 256 * 4; q += 128)
                 asm volatile("prefetch.global.L2 [%0];" ::"l"((const char*) (ring + (size_t) (pj % kConvRing) * kWidth + blockIdx.y * 256) + q));
+#else
+            asm volatile("cp.async.bulk.prefetch.L2.global [%0], %1;" ::"l"(ring + (size_t) (pj % kConvRing) * kWidth + blockIdx.y * 256),
+                         "r"(256u * 4u) : "memory");
 #endif
         }
     }

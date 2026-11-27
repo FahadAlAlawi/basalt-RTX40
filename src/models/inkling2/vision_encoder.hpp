@@ -3,8 +3,10 @@
 
 #include "basalt/core/model_file.hpp"
 #include "basalt/model/adapter.hpp"
+#include "basalt/vision/encoder_cpu.hpp"
 #include "basalt/vision/encoder_cuda.hpp"
 #include "basalt/vision/encoder_region.hpp"
+#include "basalt/vision/mmproj.hpp"
 #include "models/inkling2/vision.hpp"
 
 #include <cstddef>
@@ -26,9 +28,10 @@ public:
     ImageEncoder& operator=(const ImageEncoder&) = delete;
 
     /// Stages the projector, makes the stream and product handle, and encodes one picture of the largest size in a temporary
-    /// region (the product library loads its kernels on first use): call before the caches are sized.
-    bool stage(const core::FileRange& section, int n_embd, std::string& err);
-    bool staged() const { return enc_ != nullptr; }
+    /// region (the product library loads its kernels on first use): call before the caches are sized. When `on_cpu` is true,
+    /// validates the projector header lazily and keeps 0 MiB retained until an image request runs `CpuEncoder`.
+    bool stage(const core::FileRange& section, int n_embd, std::string& err, bool on_cpu = false);
+    bool staged() const { return enc_ != nullptr || cpu_mode_; }
     /// The model's lender, set once after `stage` (the warm-up's region takes free memory, before the caches are sized).
     void set_lender(vision::RegionLender lender) { region_.set_lender(std::move(lender)); }
     size_t weights_bytes() const;
@@ -47,7 +50,16 @@ private:
              std::string& err);
 
     std::unique_ptr<vision::CudaEncoder> enc_;
-    vision::EncoderRegion region_;   ///< after enc_: dropped before it
+    std::unique_ptr<vision::Mmproj> mp_;
+    std::unique_ptr<vision::CpuEncoder> cpu_enc_;
+    core::FileRange cpu_section_;
+    bool cpu_mode_ = false;
+    int cpu_n_embd_ = 0;
+    size_t cpu_bytes_ = 0;
+    Lender lender_;
+    void* region_ = nullptr;
+    int cells_ = 0;        ///< cells the open region is sized for
+    bool lent_ = false;    ///< the lender's room is out
 };
 
 }  // namespace basalt::models::inkling2
