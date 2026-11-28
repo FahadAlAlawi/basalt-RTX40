@@ -477,3 +477,14 @@ Each launcher reads the port from its config, stops the other pack's server hold
 Anthropic endpoints as any other model. Verified: 8093 answered Arabic on both packs (`مسقط`), 0 listeners on 8090,
 12.3 GiB card / 3.7 GiB RAM (65K) and 10.4 / 5.6 (262K). The prompt-trimming shim was removed - it was a workaround,
 not the setup.
+
+### "max tokens reached while thinking, no answer"
+
+That warning means the thought consumed the request's whole output budget, so nothing was left for the answer. Fixed
+with `reasoning-budget-tokens: 384` and `answer-room: auto` in all three configs: the thought is now closed at the
+budget and the answer gets the room. Verified: a 300-token request that used to return an empty reply now returns
+content, and thinking stays around 1.1-1.4K characters instead of running to the cap.
+
+What it does not change: on the large agent prompt the model still writes its own analysis as the answer (measured
+again with the budget in place) - that is the pack's behaviour, not the budget. Small/medium prompts answer correctly
+on the same server (`مسقط`).
