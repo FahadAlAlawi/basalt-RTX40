@@ -441,3 +441,24 @@ Retrieval, same prompt on both packs (a code planted in 20,000 characters of pro
 So the answer is reliable when the fact sits at the end of the prompt and unreliable in the middle even at short
 context - a lost-in-the-middle effect of this model, identical on the official pack, so not the port, the config or
 the fine-tune. Put the question after the text (as the API does) and keep the material the answer needs near it.
+
+### The repetition loop, and what does not fix the drift
+
+One logged request: prompt 15,104 tokens, **output 28,576** tokens, 155 s at 184 tok/s - the client's guard cut it.
+The server's own line showed `tg=25757/50424`: `fit-max-tokens: true` had raised the request's cap to the whole room
+left in the context, so a loop ran until the client gave up. `fit-max-tokens` is now off in all three configs (a loop
+is bounded by the client's own `max_tokens`), with `repetition-penalty 1.05`, `penalty-last-n 256` and
+`thinking-loop-tokens 192` (the last one only guards the thought, not the answer).
+
+What does not fix the drift, measured on the same agent-shaped prompt (753 tokens + six tool schemas):
+
+| Variant | Result |
+|:--|:--|
+| baseline (`medium`, fp8 KV) | Arabic one-word answer right, other prompts drift into English planning text |
+| `fit-max-tokens` off + repetition penalty | length bounded (~450 tokens), drift unchanged |
+| `--kv fp16` | worse: looped on a one-word Arabic question (7.9% trigram repetition) |
+| `--short-read 16384` | refused: the server's option list has no such model key |
+
+Root shape of the failure: the model writes its own analysis as `content` ("The user wants me to respond to the
+prompt ..."), then repeats. It is the pack's behaviour at these prompt sizes, not KV precision, not the sampler, and
+not the launcher; a 40-token persona answers correctly on the same server.
