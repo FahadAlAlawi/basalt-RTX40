@@ -256,3 +256,25 @@ are dropped: only code reachable from a compiled kernel must compile for sm_89.
   included); the other Flash-Next formats (IQ1_S to Q8_0, the K-quants, Q2_0) pass their kernel
   parity tests (`iq_*`, `dec_moe_parity_kq`, `prefill_mmq_*`, `native_expert_parity_*`). 27B-class
   and Hy4 packs are kernel-verified on 8.9; end-to-end runs depend on having the pack.
+
+## 2026-11-28: upstream `e284ecf9` (Gemma 4, the expert tile, the stream grids)
+
+Two Blackwell-only expert paths landed in files this build compiles, plus a pack-compatibility gap the suites do not see:
+
+- `src/kernels/cuda/expert_tile.cuh` (Inkling 2's routed experts on tensor cores): NVFP4 codes convert with
+  `cvt.rn.f16x2.e2m1x2` (arch-specific Blackwell only) and both kernels were guarded `__CUDA_ARCH__ >= 900`, a
+  `__trap()` below. `e2m1x8_f16x2` decodes below 10.0 by a byte permute of the eight magnitudes' f16 patterns with the
+  sign OR'd in -- every E2M1 value is exact in f16, so the bits are the instruction's (the decode `narrow_bf16.cuh` and
+  `nvfp4_grouped_mma.cuh` already carry) -- and the guards drop to `>= 800` (`mma.sync.m16n8k16` is sm_80; no bulk
+  copies, mbarriers or clusters in the file). `inkling2_experts` takes the fork's `BASALT_CUDA_ARCHS_A` list
+  (`89-real`) instead of `BASALT_CUDA_ARCH_A` (`120a-real`, no 8.9 counterpart).
+- `src/kernels/cuda/nvfp4_grouped_mma.cuh`: `expert_stream_stage` stages a group's weights in bulk copies and mbarriers
+  and ends in `__trap()` below 9.0, while `native_expert_grouped` selected it on geometry alone. `stream_ok()` gates the
+  four call sites, so 8.9 takes the per-tile kernels (same arithmetic, per the block's comment).
+- `inkling2`: the tile kernels take only gate/up/down all NVFP4 or all MXFP8, and this fork's packs carry a Q8_0 last
+  expert layer, which threw at layer 23 on every architecture. `expert_tile_layout()` plus the restored
+  `moe_finish_kernel`/`moe_finish` keep the grouped MMQ path for such a layer.
+
+Proved on one Ada card: 118 CPU / 172 GPU tests, the qwen4exp ppl/KL gate byte-identical to the 0.5.7-rtx40.0.3
+baseline (3060/3060 rows, max |dNLL| 0.000000), `serve/tests` 1570 OK (45 skipped), and Inkling 2 (the DQ8 pack)
+answering through serve.
