@@ -514,3 +514,15 @@ Both Gemma 4 configs are 262,144 (256K) as requested, heretic pack only, on 8093
 
 Residual, and it is the model: with an 18K-token prompt the accepted request returns `content: "\n"` - the thought takes
 its whole budget and nothing is left to say. Short and medium prompts answer correctly on the same server.
+
+### answer-room, and what an 18K prompt actually returns
+
+`answer-room: 512` (instead of `auto`) fixed the empty reply: the same 18K-token request now returns 554 tokens of
+content instead of `"\n"`. But the content is off-topic - it describes the filler text ("The three main points/features
+described are: ... Senjo no Valkyria 3 ...") and never answers the trailing question. So at ~18K tokens this pack
+attends to the bulk and ignores the question; at short and medium prompts the same server answers correctly.
+
+Consolidated state: 256K context, heretic pack only, port 8093, `medium` thinking, thinking cap 384, answer room 512,
+repetition penalty 1.05, `engine.fit-max-tokens: true`; Hermes `agent.max_tokens: 2048` so its ask no longer exceeds the
+context. Requests are accepted now, and a failure at Hermes-sized prompts shows up as off-topic text rather than a 400
+or an empty turn.
