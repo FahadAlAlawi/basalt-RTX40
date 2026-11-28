@@ -1,7 +1,7 @@
 name: release
 
 # A published release gets one archive per platform, built from the release's tag and attached to it.
-# workflow_dispatch rebuilds the archives of an existing release (`tag` is its tag, e.g. v0.3.1).
+# workflow_dispatch rebuilds the archives of an existing release (`tag` is its tag, e.g. Basalt-RTX40-v0.1.0).
 # Releases made with the workflow's own GITHUB_TOKEN do not start workflows; create them with a user token (`gh release`).
 on:
   release:
@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to build and attach to (v0.3.1)"
+        description: "Existing release tag to build and attach to (Basalt-RTX40-v0.1.0)"
         required: true
         type: string
 
