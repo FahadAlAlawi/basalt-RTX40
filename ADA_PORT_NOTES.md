@@ -564,3 +564,14 @@ on a 16 GB card from VRAM contention, and it passes alone), quality gate byte-id
 `build_tests.bat` also learned to fail: with `-k 0`, ninja stopped on `LNK1104: cannot open bin\basalt.exe` (the file
 was held by the running server) and the script still printed BUILD OK, leaving a 22:51 binary in place. A `FAILED:` line
 in the log is now a build failure.
+
+### After the merge, the thinking budget made replies drift
+
+Flagged while verifying the merge: the same short questions that answered cleanly before started returning echo and
+planning text. A/B on the merged build: with `reasoning-budget-tokens: 384` the capital question returns
+`ما عاصمة سلطنة عمان؟ … (What is the capital`; with the budget at 0 it returns `مسقط`. Upstream's #631 rewrote the
+thinking-budget wrap-up (the two-pass continuation), and this pack's reply after the cut lands in content as its plan.
+
+Both configs now run `reasoning-budget-tokens: 0` with `answer-room: 512`, so the answer still reserves room without
+the wrap-up pass. Residual: prompts like "write one sentence about the sea" can still come back as a plan - model, not
+the budget.
