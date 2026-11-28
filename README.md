@@ -5,10 +5,10 @@
 > cards (L4, L40S, RTX 6000 Ada) — where upstream requires Blackwell (sm_120/121). Same OpenAI and Anthropic server,
 > same experts-in-system-RAM memory model, so a 16 GB card runs the mixture-of-experts models that do not fit in VRAM.
 > Ada support is **additive**: every Blackwell kernel is untouched (guarded by `__CUDA_ARCH__` and a runtime capability
-> check), and the Blackwell build stays bit-for-bit upstream. Verified on an **RTX 4080 (16 GB VRAM)**: the CPU and GPU
-> suites (119 / 172) pass and the quality gate is byte-identical to the pre-port engine. Build with
-> `-DBASALT_CUDA_ARCHITECTURES=89`; the port design is in [ADA_PORT_NOTES.md](ADA_PORT_NOTES.md), the engine at
-> [jesdga95/basalt](https://github.com/jesdga95/basalt).
+> check), and the Blackwell build stays bit-for-bit upstream. Verified on an **RTX 4080 (16 GB VRAM) with 64 GB of
+> system RAM**: the CPU and GPU suites (119 / 172) pass and the quality gate is byte-identical to the pre-port engine.
+> Build with `-DBASALT_CUDA_ARCHITECTURES=89`; the port design is in [ADA_PORT_NOTES.md](ADA_PORT_NOTES.md), the engine
+> at [jesdga95/basalt](https://github.com/jesdga95/basalt).
 
 Basalt is a local inference engine for large language models. This fork makes it run on Ada, on Linux and Windows x64:
 what fits lives in VRAM, the experts of a mixture-of-experts model live in system RAM and are computed by the CPU pool,
@@ -19,9 +19,9 @@ and the server speaks the OpenAI and Anthropic APIs.
 
 ## Tested on Ada
 
-Four packs, measured on an **RTX 4080 (16 GB VRAM)**, one slot, greedy decoding, each pack's shipped configuration. These
-are 4080 numbers: a 4090, L40S or RTX 6000 Ada is faster in both columns, a 4050-4060 slower — decode scales with the
-card more than prefill does.
+Four packs, measured on an **RTX 4080 (16 GB VRAM) with 64 GB of system RAM**, one slot, greedy decoding, each pack's
+shipped configuration. These are 4080 numbers: a 4090, L40S or RTX 6000 Ada is faster in both columns, a 4050-4060
+slower — decode scales with the card more than prefill does.
 
 | Pack | Size | Decode | Prefill | Source |
 |---|---|---|---|---|
@@ -33,6 +33,8 @@ card more than prefill does.
 Decode is the mean of a 300-token generation at short context and two summaries over 2K and 8K prompts; prefill is the
 mean of a 2K and an 8K prompt read. Decode lands in the band upstream measures on Blackwell cards; prefill is lower,
 because below compute capability 12.0 the prompt experts run the grouped native kernels instead of the FP4 tensor cores.
+The two 81.6 GB packs do not fit in 16 GB of VRAM at all: what does not fit lives in that system RAM and is computed by
+the CPU pool, which is why the 64 GB matters for them.
 
 ## What runs, and how far it is verified
 
@@ -57,7 +59,8 @@ because below compute capability 12.0 the prompt experts run the grouped native 
   same tree without the arch flag; a mixed rig is `-DBASALT_CUDA_ARCHITECTURES=120;89`.
 - Linux x86-64 with AVX2, or Windows 10 1903+ x64.
 - CUDA 13, CMake 3.24+, Python 3.10+; GCC 13+ on Linux, Visual Studio 2022 on Windows.
-- Enough system RAM for the experts that do not fit in VRAM.
+- Enough system RAM for the experts that do not fit in VRAM: the 81.6 GB packs above ran in 64 GB, and a 16 GB card
+  needs roughly that much to hold them comfortably.
 
 ## Quick start
 
