@@ -341,3 +341,24 @@ clean prose; at 8,759 tokens an instruction placed first is answered while the s
 Upstream's quality suite runs at `--quality-max-context 5120`, so long context is unvalidated upstream; this fork's
 8.9 code is not implicated beyond the shared attention path, and the cause is not attributed here. Treat >24K as
 capacity, not quality, until a reference comparison exists.
+
+## 2026-11-28: upstream 0.6.0 (`a391a3d7`)
+
+0.6.0 was tagged while the Gemma 4 port was being proved; this merges it on top of the port (15 commits, 43 files,
+`f98fc123`).
+
+- **No conflict and no port change.** `src/models/gemma4` is untouched by the wave, so are `src/prefill/moe_fp4.cu`
+  and `expert_tile.cuh`, and the one kernel file it does touch (`src/kernels/cuda/gqa_attn.cu`, the `min_pos` floor
+  for windowed attention) carries no architecture-specific code.
+- **What it brings:** the 0.6.0 release records (Gemma 4 and ERNIE-5.5-Flash, Inkling 2 at 64 requests, the quality
+  suite, DGX Spark and Arm64), the ERNIE tool-form grammar fix, Inkling 2 pack-validation hardening (our packs pass
+  it), the GQA `min_pos` floor, and the Flash-Next peer prompt-stage cut.
+- **Verified on one Ada card:** `BUILD OK` for both configurations (the default model set and the same set plus
+  `gemma4`), **CPU 119/119 and GPU 172/172** out of 290 registered (+10 from the wave), the qwen4exp ppl/KL gate
+  **byte-identical** to the 0.5.7-rtx40.0.3 baseline (3,060 rows, sha256 `28af54d5...`), the gemma4 and native_expert
+  tests 22/22, and all four packs answering through `serve` — official Gemma 4 26B A4B, the heretic 26B, Inkling 2 Mini
+  Original, Swift Qwen3.8-Flash-Next IQ3_S.
+- **The 8.9 expectation, in upstream's own numbers now:** 0.6.0 measures the 26B A4B on a 5060 Ti at 144/218/128 tok/s
+  decode and 6,061 tok/s prompt at 16K with 24/128 experts in RAM. On Ada the decode band matches (180 tok/s at 8K
+  context here) but prefill is about a third of it: below 12.0 the prompt experts run the grouped native kernels
+  instead of the FP4 tensor cores.
