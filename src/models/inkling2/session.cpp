@@ -1813,8 +1813,7 @@ private:
                                   w.rel_table_t, x.zha_att_out_, k.stream, zha_err_)) {
                     return;
                 }
-                attn_gate(x.zha_att_out_, ap.yq, rows, x.zha_gate_out_, k.stream, ap.ldq);
-                bk::native_quantize_q8_1(x.zha_gate_out_, x.xo_, kOutRows, rows, k.stream);
+                attn_gate_q8_1(x.zha_att_out_, ap.yq, rows, x.xo_, k.stream, ap.ldq);
             }
         } else {
             attention_window(ap, aa, rows, c.ring ? (int64_t) g_.window : full_keys, x.att_scr_, k.stream);
@@ -1823,7 +1822,7 @@ private:
         bk::native_q8_planes_mmvq(w.out, x.xo_, x.o_, kOutRows, E, rows, k.stream);
         // a wider window: the experts this visit took in the window before into L2 on the side stream, while the glue
         // before the experts runs (it starts once the output projection is done)
-        if (!guess && k.side_reads && rows <= kDecodeRows) {
+        if (!guess && k.side_reads && rows <= kDecodeRows && expert_read_ahead_enabled()) {
             const bk::NativeExpertLayout Lx = bk::native_expert_layout(w.gu_type, w.d_type, E, g_.n_ff_exp);
             cudaEventRecord(k.ra_ev, k.stream);
             cudaStreamWaitEvent(k.ra_st, k.ra_ev, 0);
