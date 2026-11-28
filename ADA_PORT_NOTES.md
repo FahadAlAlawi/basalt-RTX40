@@ -488,3 +488,12 @@ content, and thinking stays around 1.1-1.4K characters instead of running to the
 What it does not change: on the large agent prompt the model still writes its own analysis as the answer (measured
 again with the budget in place) - that is the pack's behaviour, not the budget. Small/medium prompts answer correctly
 on the same server (`مسقط`).
+
+### One pack only (2026-11-29)
+
+The launchers now load only `Gemma-4-26B-A4B-heretic.basalt`: `gemma4_heretic.json` at 65,536 (`run_basalt_gemma4.bat`)
+and `gemma4_long.json` at 262,144 (`run_basalt_gemma4_long.bat`), both on 8093. The official pack's configs
+(`gemma4_official*.json`), the A/B and bench configs that named it, and the shim were removed; nothing under the repo
+references `Gemma-4-26B-A4B-it-NVFP4-F8.basalt` any more. The Hermes provider `basalt-gemma4` now names
+`Gemma 4 26B A4B heretic`. Verified on 8093: ctx 65,536 loaded, 12.3 GiB card / 3.7 GiB RAM, `مسقط` and a proper
+Arabic sentence.
