@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""Packs a built tree into the release archive: basalt-<tag>-<platform>.tar.gz (linux-*) or .zip (windows-*).
+"""Packs a built tree into the release archive: basalt-rtx40-<version>-<platform>.tar.gz (linux-*) or .zip (windows-*).
 
 Run from a tree that has been built (the executables are in bin/). The archive holds one top-level directory with the
 executables, the server and the Python files it imports, the expert profiles and bench fixtures, the requirements,
 the licences and the docs. No CUDA libraries and no Python environment are packed.
 
-    python tools/package_release.py --tag v0.3.1 --platform linux-x64 [--root DIR] [--out DIR]
+    python tools/package_release.py --tag Basalt-RTX40-v0.1.0 --platform linux-x64 [--root DIR] [--out DIR]
+
+This line's tags are `Basalt-RTX40-v<major>.<minor>.<patch>` and must equal `version-rtx40.txt` (the string the
+binaries report); the archive is `basalt-rtx40-v<major>.<minor>.<patch>-<platform>`. An older upstream-style tag
+(`v0.3.1`, `v0.5.7-rtx40.0.3`) still packs as `basalt-<tag>-<platform>` against project()'s version.
 
 Prints the archive's path.
 """
@@ -19,6 +23,8 @@ import zipfile
 from pathlib import Path
 
 EXECUTABLES = ("basalt", "basalt-bench", "basalt-probe", "basalt-vision")
+RTX40_TAG = re.compile(r"Basalt-RTX40-(v\d+\.\d+\.\d+)")        # this line's releases
+LEGACY_TAG = re.compile(r"v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?")     # upstream-style tags from before the RTX40 names
 TOOLS = ("tools/tokenizer.py", "tools/model_file.py", "tools/migrations/config_v1_to_v2.py")
 FILES = ("requirements.txt", "LICENSE", "THIRD_PARTY_LICENSES", "README.md")
 TREES = ("serve", "data/profiles", "data/bench", "docs")
@@ -60,14 +66,22 @@ def main() -> int:
     ap.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1], help="the built tree")
     ap.add_argument("--out", type=Path, default=Path("dist"))
     a = ap.parse_args()
-    if not re.fullmatch(r"v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?", a.tag):
-        sys.exit(f"package_release: tag {a.tag!r} is not of the form v0.3.1")
-    cmake_text = (a.root / "CMakeLists.txt").read_text(encoding="utf-8")
-    version = re.search(r"project\(basalt VERSION (\S+)", cmake_text)
-    if not version or a.tag[1:].split("-")[0] != version.group(1):
-        sys.exit(f"package_release: tag {a.tag} does not match the CMakeLists version {version and version.group(1)}")
+    rtx40 = RTX40_TAG.fullmatch(a.tag)
+    if not rtx40 and not LEGACY_TAG.fullmatch(a.tag):
+        sys.exit(f"package_release: tag {a.tag!r} is not of the form Basalt-RTX40-v0.1.0")
+    if rtx40:
+        # this line's own number is what the binaries report, in version-rtx40.txt; project() stays upstream's
+        reported = a.root / "version-rtx40.txt"
+        shown = reported.read_text(encoding="utf-8").strip() if reported.is_file() else "missing"
+        if shown != a.tag:
+            sys.exit(f"package_release: tag {a.tag} does not match version-rtx40.txt ({shown})")
+    else:
+        cmake_text = (a.root / "CMakeLists.txt").read_text(encoding="utf-8")
+        version = re.search(r"project\(basalt VERSION (\S+)", cmake_text)
+        if not version or a.tag[1:].split("-")[0] != version.group(1):
+            sys.exit(f"package_release: tag {a.tag} does not match the CMakeLists version {version and version.group(1)}")
     windows = a.platform.startswith("windows")
-    top = f"basalt-{a.tag}-{a.platform}"
+    top = f"basalt-rtx40-{rtx40.group(1)}-{a.platform}" if rtx40 else f"basalt-{a.tag}-{a.platform}"
     a.out.mkdir(parents=True, exist_ok=True)
     path = a.out / (top + (".zip" if windows else ".tar.gz"))
     files = members(a.root.resolve(), windows)

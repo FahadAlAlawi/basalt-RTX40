@@ -7,9 +7,9 @@ if(NOT DEFINED CMAKE_CUDA_ARCHITECTURES)
 endif()
 project(basalt VERSION 0.5.7 LANGUAGES C CXX CUDA)
 include(cmake/target_arch.cmake)
-# What the binaries report in their logs and bench JSON: this line's own version ("<upstream base>-rtx40.<n>"
-# from version-rtx40.txt) so a build identifies the fork, falling back to upstream's number on a tree without
-# the file. project() VERSION above stays upstream's, so merges never fight over it.
+# What the binaries report in their logs and bench JSON: this line's own version ("Basalt-RTX40-v<major>.<minor>.<patch>"
+# from version-rtx40.txt, a numbering independent of upstream's) so a build identifies the fork, falling back to
+# upstream's number on a tree without the file. project() VERSION above stays upstream's, so merges never fight over it.
 set(BASALT_REPORTED_VERSION "${PROJECT_VERSION}")
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/version-rtx40.txt")
   file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/version-rtx40.txt" _rtx40_version LIMIT_COUNT 1)

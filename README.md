@@ -36,7 +36,7 @@ Questions, help or just hanging out: join the [Discord](https://discord.gg/HMakY
 
 ## Quick start
 
-This fork builds from source; its [releases](https://github.com/FahadAlAlawi/basalt-RTX40/releases) carry prebuilt Linux x64, Linux Arm64 and Windows x64 archives built for the 40-series alongside Blackwell (upstream's [releases](https://github.com/jesdga95/basalt/releases), [what they need](docs/platforms.md#release-archives), target Blackwell only):
+This fork builds from source; its [releases](https://github.com/FahadAlAlawi/basalt-RTX40/releases) carry prebuilt Linux x64, Linux Arm64 and Windows x64 archives built for the 40-series alongside Blackwell (upstream's [releases](https://github.com/jesdga95/basalt/releases), [what they need](docs/platforms.md#release-archives), target Blackwell only). Releases are tagged `Basalt-RTX40-v<major>.<minor>.<patch>` — this line's own numbering, independent of upstream's: a minor per upstream wave, a patch for this fork's own fixes. The archives follow the same name (`basalt-rtx40-v<major>.<minor>.<patch>-<platform>`), and `version-rtx40.txt` is the string the binaries report.
 
 ```sh
 git clone https://github.com/FahadAlAlawi/basalt-RTX40 && cd basalt-RTX40
