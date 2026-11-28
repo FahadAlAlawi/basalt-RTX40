@@ -5,21 +5,23 @@
 > cards (L4, L40S, RTX 6000 Ada) — where upstream requires Blackwell (sm_120/121). Same OpenAI and Anthropic server,
 > same experts-in-system-RAM memory model, so a 16 GB card runs the mixture-of-experts models that do not fit in VRAM.
 > Ada support is **additive**: every Blackwell kernel is untouched (guarded by `__CUDA_ARCH__` and a runtime capability
-> check), and the Blackwell build stays bit-for-bit upstream. Verified here on Ada: the CPU and GPU suites (119 / 172)
-> pass and the quality gate is byte-identical to the pre-port engine. Build with `-DBASALT_CUDA_ARCHITECTURES=89`; the
-> port design is in [ADA_PORT_NOTES.md](ADA_PORT_NOTES.md), the engine at
+> check), and the Blackwell build stays bit-for-bit upstream. Verified on an **RTX 4080 (16 GB VRAM)**: the CPU and GPU
+> suites (119 / 172) pass and the quality gate is byte-identical to the pre-port engine. Build with
+> `-DBASALT_CUDA_ARCHITECTURES=89`; the port design is in [ADA_PORT_NOTES.md](ADA_PORT_NOTES.md), the engine at
 > [jesdga95/basalt](https://github.com/jesdga95/basalt).
 
 Basalt is a local inference engine for large language models. This fork makes it run on Ada, on Linux and Windows x64:
 what fits lives in VRAM, the experts of a mixture-of-experts model live in system RAM and are computed by the CPU pool,
 and the server speaks the OpenAI and Anthropic APIs.
 
-<p align="center"><img src="docs/img/frontend-rtx40.png" alt="The Basalt web UI streaming a reply on one 16 GB Ada card" width="720"></p>
-<p align="center"><em>The web UI streaming a reply on one 16 GB Ada card: Qwen3.8-Flash-Next UD-IQ3_XXS (81.6 GB), 74.5% of its experts in system RAM.</em></p>
+<p align="center"><img src="docs/img/frontend-rtx40.png" alt="The Basalt web UI streaming a reply on an RTX 4080 16 GB" width="720"></p>
+<p align="center"><em>The web UI streaming a reply on an RTX 4080 (16 GB VRAM): Qwen3.8-Flash-Next UD-IQ3_XXS (81.6 GB), 74.5% of its experts in system RAM.</em></p>
 
 ## Tested on Ada
 
-Four packs, measured here on a single 16 GB Ada card, one slot, greedy decoding, each pack's shipped configuration:
+Four packs, measured on an **RTX 4080 (16 GB VRAM)**, one slot, greedy decoding, each pack's shipped configuration. These
+are 4080 numbers: a 4090, L40S or RTX 6000 Ada is faster in both columns, a 4050-4060 slower — decode scales with the
+card more than prefill does.
 
 | Pack | Size | Decode | Prefill | Source |
 |---|---|---|---|---|
