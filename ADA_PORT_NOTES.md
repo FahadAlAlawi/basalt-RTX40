@@ -526,3 +526,22 @@ Consolidated state: 256K context, heretic pack only, port 8093, `medium` thinkin
 repetition penalty 1.05, `engine.fit-max-tokens: true`; Hermes `agent.max_tokens: 2048` so its ask no longer exceeds the
 context. Requests are accepted now, and a failure at Hermes-sized prompts shows up as off-topic text rather than a 400
 or an empty turn.
+
+### The real fix for "max_new exceeds the context": model.context_length in Hermes
+
+Hermes derives the request's `max_tokens` from the window it believes the model has. Left unset, it takes the
+server's `meta.n_ctx` and asks for `n_ctx - 393`, which no prompt above ~400 tokens can fit - that is every one of the
+400s, at 65K and at 262K alike (`max_new 65,151` / `261,759` / `262,133` in the logs).
+
+    hermes config set model.context_length 32768
+
+Hermes then asks for 32,375 output tokens, which fits inside the engine's real 262,144 window with room to spare, and
+it also compresses its context at 32K - about where this pack stops being reliable anyway.
+
+Two things that do NOT work, recorded so they are not retried:
+- `agent.max_tokens` is not a recognized Hermes key (`hermes config get` says so); it does not change the request.
+- The server's `fit-max-tokens` clamps against a pre-tokenization estimate (a 70,000-character prompt counted as 770
+  tokens by the Python path), so the engine still refuses after the real count. The GENT line carries `clip=1` and the
+  engine ignores it.
+
+Also: edit Hermes config only through `hermes config set/unset` - hand edits can corrupt the live gateway.
