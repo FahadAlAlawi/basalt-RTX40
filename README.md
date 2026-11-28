@@ -62,7 +62,7 @@ This version is designed for NVIDIA Ada-generation GPUs, including:
 - NVIDIA L40 and L40S
 - NVIDIA RTX 6000 Ada Generation
 
-Compatible NVIDIA Blackwell systems are also supported.
+Compatible NVIDIA Blackwell systems can be built from the same source without the architecture flag. The prebuilt releases on the Releases page are built for the RTX 40-series (compute capability 8.9).
 
 ## Tested models
 
@@ -73,6 +73,7 @@ The following models have been successfully tested with this version:
 | Gemma 4 26B A4B | Tested |
 | Inkling 2 Mini | Tested |
 | Qwen3.8-Flash-Next | Tested |
+| Swift Qwen3.8-Flash-Next | Tested |
 
 Additional model support is being developed and verified. Model availability and performance depend on the model files and your system configuration.
 
