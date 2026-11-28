@@ -325,3 +325,19 @@ at 8.9.
   parses, and an invoice image is read exactly (three line items and the total, no invented numbers).
 - **KV at 32K**: fp8 leaves 12.6 GiB of weights+experts on the card and 3.4 GiB in RAM, fp16 12.1 / 3.9; prefill is
   unchanged (2,280 tok/s at 8K, 2,193 at 20K) and decode is within ~10% either way.
+
+### Long context: capacity is not quality (measured, not attributed)
+
+Up to ~24,000 tokens the prompt path is solid: reads at 2,200 -> 1,430 tok/s, correct answers, tools, JSON and images
+all behave. Past ~30,000 tokens the model becomes erratic on **both** the heretic pack and the official
+`Gemma-4-26B-A4B-it-NVFP4-F8.basalt` (SHA-256 verified): a trailing instruction is ignored (the model describes the
+document instead), an answer turns into an empty turn, or the first token is EOS. On 43,904 tokens of real Wikipedia
+prose — many distinct articles, not repeated filler — every variant returned exactly one token.
+
+Ruled out by direct A/B on that document: the KV format (fp8 and fp16 identical), drafting (`"spec": 0` identical),
+the thinking mode (both end empty), a clean length threshold ("Reply OK" answered at 13,957 / 20,875 / 24,426 / 27,705
+/ 29,421 / 32,933 / 36,403 tokens and failed at 26,088 and 43,904), and degenerate input (the failures reproduce on
+clean prose; at 8,759 tokens an instruction placed first is answered while the same instruction placed last is not).
+Upstream's quality suite runs at `--quality-max-context 5120`, so long context is unvalidated upstream; this fork's
+8.9 code is not implicated beyond the shared attention path, and the cause is not attributed here. Treat >24K as
+capacity, not quality, until a reference comparison exists.
