@@ -300,7 +300,7 @@ no 8.9 form, and the file is written around it.
 - `gemma4_kernels_parity` already covers this arithmetic at this geometry (`native_expert_parity_gemma4`, the GELU
   NVFP4 and MXFP8 experts against a double reference); the release gate for a Blackwell build is unchanged.
 
-Proved on one Ada card with `Gemma-4-26B-A4B-heretic.basalt` (17.16 GiB, 30 layers x 128 experts, all NVFP4): loads
+Proved on one Ada card with a 26B A4B NVFP4 pack of the official format (17.16 GiB, 30 layers x 128 experts): loads
 16.0 GiB (12.8 on the card, 3.2 in RAM) in 3.5 s, answers a 23-token prompt in 422 ms (53 tokens at 180 tok/s,
 `stop`), reads a 2,775-token prompt at 1,968 tok/s across two chunks, and the gemma4 and native_expert tests (22) pass
 at 8.9.
@@ -329,9 +329,10 @@ at 8.9.
 ### Long context: capacity is not quality (measured, not attributed)
 
 Up to ~24,000 tokens the prompt path is solid: reads at 2,200 -> 1,430 tok/s, correct answers, tools, JSON and images
-all behave. Past ~30,000 tokens the model becomes erratic on **both** the heretic pack and the official
-`Gemma-4-26B-A4B-it-NVFP4-F8.basalt` (SHA-256 verified): a trailing instruction is ignored (the model describes the
-document instead), an answer turns into an empty turn, or the first token is EOS. On 43,904 tokens of real Wikipedia
+all behave. Past ~30,000 tokens the model becomes erratic on **both** the official
+`Gemma-4-26B-A4B-it-NVFP4-F8.basalt` (SHA-256 verified) and a fine-tuned 26B A4B pack of the same geometry: a trailing
+instruction is ignored (the model describes the document instead), an answer turns into an empty turn, or the first
+token is EOS. On 43,904 tokens of real Wikipedia
 prose — many distinct articles, not repeated filler — every variant returned exactly one token.
 
 Ruled out by direct A/B on that document: the KV format (fp8 and fp16 identical), drafting (`"spec": 0` identical),
@@ -356,8 +357,8 @@ capacity, not quality, until a reference comparison exists.
 - **Verified on one Ada card:** `BUILD OK` for both configurations (the default model set and the same set plus
   `gemma4`), **CPU 119/119 and GPU 172/172** out of 290 registered (+10 from the wave), the qwen4exp ppl/KL gate
   **byte-identical** to the 0.5.7-rtx40.0.3 baseline (3,060 rows, sha256 `28af54d5...`), the gemma4 and native_expert
-  tests 22/22, and all four packs answering through `serve` — official Gemma 4 26B A4B, the heretic 26B, Inkling 2 Mini
-  Original, Swift Qwen3.8-Flash-Next IQ3_S.
+  tests 22/22, and all four packs answering through `serve` — the official Gemma 4 26B A4B, a fine-tuned 26B A4B of the
+  same format, Inkling 2 Mini Original, Swift Qwen3.8-Flash-Next IQ3_S.
 - **The 8.9 expectation, in upstream's own numbers now:** 0.6.0 measures the 26B A4B on a 5060 Ti at 144/218/128 tok/s
   decode and 6,061 tok/s prompt at 16K with 24/128 experts in RAM. On Ada the decode band matches (180 tok/s at 8K
   context here) but prefill is about a third of it: below 12.0 the prompt experts run the grouped native kernels
