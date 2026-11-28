@@ -223,8 +223,18 @@ struct Shared {
         x.ex_ng_ = (int32_t*) alloc(16);
         x.ex_dst_ = (int32_t*) alloc((size_t) pairs * 4);
         x.ex_tok_ = (int32_t*) alloc((size_t) pairs * 4);
-        x.ex_h_ = alloc(std::max(expert_h_bytes((int) pairs, g.n_ff_exp),
-                                 bk::native_expert_scratch_bytes(pairs, g.n_ff_exp)));
+        bool need_native_ex = false;
+        for (int l = 0; l < g.n_layers; ++l) {
+            const LayerWeights& lw = m.layer(l);
+            if (!expert_tile_supported(lw.gu_type, lw.d_type)) {
+                need_native_ex = true;
+                break;
+            }
+        }
+        size_t ex_h_sz = expert_h_bytes((int) pairs, g.n_ff_exp);
+        if (need_native_ex)
+            ex_h_sz = std::max(ex_h_sz, bk::native_expert_scratch_bytes(pairs, g.n_ff_exp));
+        x.ex_h_ = alloc(ex_h_sz);
         x.ex_tk_ = (int32_t*) alloc(expert_tickets() * 4);
         if (ok && cudaMemset(x.ex_tk_, 0, expert_tickets() * 4) != cudaSuccess) ok = false;
         x.ex_rows_ = f(pairs * E);
@@ -1830,6 +1840,7 @@ private:
             k.ra_on = true;
         }
         // the attention's convolution and the residual (a block's first layer starts a new sum), then the MLP's input
+        const bool tiled_ex = expert_tile_supported(w.gu_type, w.d_type);
         PostAttn pa;
         pa.o = x.o_;
         pa.pos = x.pos_d_;
@@ -1843,8 +1854,12 @@ private:
         pa.query = w.ffn_query;
         pa.norm = w.ffn_norm;
         pa.eps = g_.rms_eps;
-        pa.xh = x.xh_;
-        pa.xh_bf16 = expert_input_bf16(w.gu_type);
+        if (tiled_ex) {
+            pa.xh = x.xh_;
+            pa.xh_bf16 = expert_input_bf16(w.gu_type);
+        } else {
+            pa.q8 = x.xq_[0];
+        }
         float* nrm = guess ? x.nrm1_ + (size_t) vi * kGuessRows * E : x.nrm_;   // a visit's own rows: the next visit's guess reads them later
         pa.norm_out = nrm;
         if (msgs) pa.mix_out = x.mix_;
@@ -1856,8 +1871,12 @@ private:
             ca.down[0] = w.ctrl_down[3];
             ca.up[0] = w.ctrl_gf[3];
             ca.norm[0] = w.ffn_norm;
-            ca.xh = x.xh_;
-            ca.xh_bf16 = expert_input_bf16(w.gu_type);
+            if (tiled_ex) {
+                ca.xh = x.xh_;
+                ca.xh_bf16 = expert_input_bf16(w.gu_type);
+            } else {
+                ca.q8[0] = x.xq_[0];
+            }
             ca.norm_out = nrm;
             ca.scratch = x.ctrl_scr_;
             ca.rank = g_.gate_rank;
