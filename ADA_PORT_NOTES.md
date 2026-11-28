@@ -462,3 +462,18 @@ What does not fix the drift, measured on the same agent-shaped prompt (753 token
 Root shape of the failure: the model writes its own analysis as `content` ("The user wants me to respond to the
 prompt ..."), then repeats. It is the pack's behaviour at these prompt sizes, not KV precision, not the sampler, and
 not the launcher; a 40-token persona answers correctly on the same server.
+
+### Ports settled (2026-11-29)
+
+One port, no proxy: **8093** serves whichever pack the launcher started, and 8090 is no longer used by this fork's
+Gemma 4 scripts.
+
+| Launch | Pack | Model id on 8093 | Context |
+|:--|:--|:--|--:|
+| `run_basalt_gemma4.bat` | official NVFP4-F8 | `Gemma 4` | 65,536 |
+| `run_basalt_gemma4_long.bat` | fine-tune | `Gemma 4 26B A4B heretic` | 262,144 |
+
+Each launcher reads the port from its config, stops the other pack's server holding it, and serves the same OpenAI and
+Anthropic endpoints as any other model. Verified: 8093 answered Arabic on both packs (`مسقط`), 0 listeners on 8090,
+12.3 GiB card / 3.7 GiB RAM (65K) and 10.4 / 5.6 (262K). The prompt-trimming shim was removed - it was a workaround,
+not the setup.
