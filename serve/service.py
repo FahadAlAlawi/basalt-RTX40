@@ -1239,6 +1239,11 @@ class Service:
             max_new = ctx - CTX_SLACK
         prompt = PromptText(self.tok, text + tail, plain, tail, clip=unset or self.fit_max_tokens)
         prompt.max_new = max_new
+        # BASALT_DEBUG_PROMPT=1 prints what the answer cap is settled against: the rendered prompt's size against the
+        # room the context leaves. Off by default.
+        if __import__("os").environ.get("BASALT_DEBUG_PROMPT"):
+            print(f"[debug] rendered {len(text)} chars, estimate {len(prompt)} tok, ctx {ctx}, "
+                  f"max_new {max_new}, clip {prompt.clip}", flush=True)
         return prompt, kwargs.get("enable_thinking", True) is not False, max_new
 
     def _check_images(self, messages, images) -> None:
@@ -1354,7 +1359,13 @@ class Service:
             ctx = getattr(self.engine, "known_ctx", 0)
             if ctx <= 0:
                 raise EngineStarting("the engine is starting (a minute or two); try again shortly")
-        room = ctx - CTX_SLACK - len(ids)
+        est = len(ids)
+        if self.fit_max_tokens and isinstance(ids, PromptText) and ids.n is None:
+            # Until the engine counts it, len() is characters/4 - an estimate that undershoots on non-ASCII text (a
+            # logged 18,068-token request estimated 17,500), and the room it leaves then lets the engine refuse
+            # prompt + max_new. Reserve a margin so a clipped request really fits.
+            est += max(256, est // 8)
+        room = ctx - CTX_SLACK - est
         if max_new is None or max_new <= 0 or (self.fit_max_tokens and room < 1):
             if room < 1:
                 raise room_error(len(ids), ctx)

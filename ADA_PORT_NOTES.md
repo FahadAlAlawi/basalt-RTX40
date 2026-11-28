@@ -545,3 +545,22 @@ Two things that do NOT work, recorded so they are not retried:
   engine ignores it.
 
 Also: edit Hermes config only through `hermes config set/unset` - hand edits can corrupt the live gateway.
+
+### The clamp, fixed (after the 38-commit merge)
+
+`serve/service.py:_fit()` settled the answer cap from `len(ids)`, which is characters/4 until the engine counts the
+prompt - 17,527 for a prompt the engine then counted at 18,068. The ~540-token undershoot was enough for the engine to
+refuse `prompt + max_new`, and that is every 400 in the Hermes logs. With `fit-max-tokens` on, the estimate now gets a
+12.5% margin (at least 256 tokens) before the room is taken.
+
+Verified live on the merged build: the failing shape (18K-token prompt, `max_tokens = 261,751`) is accepted -
+`prompt_n=15205 out=409 finish=stop`, content returned instead of
+`engine reported prompt (18068) + max_new (261751) exceeds the context`.
+
+Merge of upstream `76c3722c` (38 commits): CPU 123/123, GPU 174/174 (at `-j1`; `-j2` fails `inkling2_kernels_parity`
+on a 16 GB card from VRAM contention, and it passes alone), quality gate byte-identical to the published baseline
+(`28af54d5...`), serve tests 485 passed with one order-dependent image-source test that passes in isolation.
+
+`build_tests.bat` also learned to fail: with `-k 0`, ninja stopped on `LNK1104: cannot open bin\basalt.exe` (the file
+was held by the running server) and the script still printed BUILD OK, leaving a 22:51 binary in place. A `FAILED:` line
+in the log is now a build failure.
