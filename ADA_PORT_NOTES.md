@@ -391,3 +391,30 @@ packs answer correctly in Arabic and English. A client that always sends a multi
 Server note: an engine instance left running on the port (`basalt.exe --serve --model ...`) blocks the config-driven
 server with "port in use", and then the client talks to that instance instead. Check the listener before blaming a
 config.
+
+### Which config a client actually reaches
+
+Three files, two ports, two packs, and names that do not match their contents - the reason the same model behaved
+differently depending on how it was started:
+
+| launcher / client | config | port | pack | context |
+|:--|:--|--:|:--|--:|
+| Hermes provider `basalt` | `gemma4_official.json` | 8090 | official NVFP4-F8 | 262,144 |
+| `run_basalt_gemma4.bat` | `gemma4_heretic.json` (name is historical) | 8092 | official NVFP4-F8 | 65,536 |
+| `run_basalt_gemma4_long.bat` | `gemma4_long.json` | 8092 | fine-tune | 262,144 |
+
+The launchers now read the port from the config instead of assuming 8092, stop a stale Basalt listener on that port,
+refuse to kill anything else, keep the API key off the screen, log to `logs\`, and `build_gemma4.bat` forwards to
+`build_tests.bat` so one build tree feeds `bin\`.
+
+Cold-server measurements on the 8090 config (the Hermes path), same pack, thinking `medium`:
+
+| request | result |
+|:--|:--|
+| agent-style system prompt (757 tokens), no tools | `I am ready. State your request.` |
+| the same plus six tool schemas (1,118 tokens) | `مسقط` |
+| short persona (40 tokens) | `مسقط` |
+
+So the pack answers correctly on that endpoint when tools are present, and drifts into "describe the prompt" when a
+large agent prompt arrives without them. Nothing the docs require is missing: thinking on, `--vision dynamic`,
+`--kv fp8`, and `data/profiles/gemma4-30x128.prof` is present and placed by the engine.
