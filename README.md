@@ -42,10 +42,14 @@ The following results were measured on an **NVIDIA RTX 4080 with 16 GB VRAM and 
 
 | Model | Model size | Generation speed | Prompt processing |
 |:--|--:|--:|--:|
-| Gemma 4 26B A4B | 17.16 GiB | 160 tokens/s | 2,200 tokens/s |
-| Inkling 2 Mini | 18.26 GiB | 116 tokens/s | 3,570 tokens/s |
-| Qwen3.8-Flash-Next | 81.6 GiB | 89 tokens/s | 2,020 tokens/s |
-| Swift Qwen3.8-Flash-Next | 81.7 GiB | 91 tokens/s | 1,940 tokens/s |
+| Gemma 4 26B A4B | 17.16 GiB | 199 tokens/s | 2,190 tokens/s |
+| Inkling 2 Mini | 18.26 GiB | 133 tokens/s | 4,600 tokens/s |
+| Qwen3.8-Flash-Next | 81.6 GiB | 91 tokens/s | 3,530 tokens/s |
+| Swift Qwen3.8-Flash-Next | 81.7 GiB | 90 tokens/s | 3,470 tokens/s |
+
+Generation speed is the mean of three 512-token completions at short context. Prompt processing is the mean of 8K, 16K and 32K prompt reads, two of each, with the prompt cache off so every read is a real prefill. Prompt processing rises with prompt length: at a 32K read the same systems reach 4,773 tokens/s (Inkling 2 Mini), 4,329 (Qwen3.8-Flash-Next) and 4,271 (Swift Qwen3.8-Flash-Next).
+
+A smaller context also helps the two 81.6 GiB models, because the VRAM the KV cache gives back holds more experts: with `max-context` at 32,768 they reach 97 and 92 tokens/s generation and about 4,950 tokens/s on a 32K read.
 
 These results are from one specific system and configuration. Actual performance will vary depending on your GPU, available system memory, model, and settings.
 
