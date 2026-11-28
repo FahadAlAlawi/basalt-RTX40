@@ -100,6 +100,7 @@ struct Scratch {
     void* ex_h_ = nullptr;                   // the down's input rows
     int32_t* ex_tk_ = nullptr;               // the experts' finish tickets
     float* ex_rows_ = nullptr;
+    void* ex_scr_ = nullptr;                  // native_expert_grouped's scratch, a layer whose experts are not the tile formats
     float* nrm1_ = nullptr;                     // [visit][kGuessRows][E] a guessed window's MLP inputs, a visit each
     int32_t* gs_ids_ = nullptr;                 // [visit][kGuessExperts] the guessed experts
     float *gs_log_ = nullptr, *gs_w_ = nullptr; // the guess's router scratch
@@ -209,6 +210,7 @@ struct Shared {
         x.ex_tk_ = (int32_t*) alloc(expert_tickets() * 4);
         if (ok && cudaMemset(x.ex_tk_, 0, expert_tickets() * 4) != cudaSuccess) ok = false;
         x.ex_rows_ = f(pairs * E);
+        x.ex_scr_ = alloc(bk::native_expert_scratch_bytes(pairs, g.n_ff_exp));
         x.nrm1_ = f((int64_t) g.visits.size() * Scratch::kGuessRows * E);
         x.gs_ids_ = (int32_t*) alloc((size_t) g.visits.size() * Scratch::kGuessExperts * 4);
         x.gs_log_ = f((int64_t) Scratch::kGuessRows * g.n_expert);
@@ -1640,7 +1642,6 @@ private:
         ec.x = x.xh_;
         ec.h = x.ex_h_;
         ec.tickets = x.ex_tk_;
-        experts_gate_up(ec, k.stream);
         MoeFinish mf;
         mf.rows = x.ex_rows_;
         mf.w = x.rw_;
@@ -1652,13 +1653,28 @@ private:
         mf.resid = x.resid_;
         mf.out = out;
         mf.tap = tap;
-        if (on_cpu) {   // the card's rows, the RAM experts' rows beside them, then the finish
-            experts_down_rows(ec, mf, rows, k.stream);
-            sh_->cpu->finish(l, rows, ids, x.ex_rows_, k.ex_tally + (size_t) l * g_.n_expert, k.stream);
-            fork_open_ = false;
-            experts_finish(ec, mf, rows, k.stream);
+        if (expert_tile_layout(w.gu_type, w.d_type, E, g_.n_ff_exp)) {
+            experts_gate_up(ec, k.stream);
+            if (on_cpu) {   // the card's rows, the RAM experts' rows beside them, then the finish
+                experts_down_rows(ec, mf, rows, k.stream);
+                sh_->cpu->finish(l, rows, ids, x.ex_rows_, k.ex_tally + (size_t) l * g_.n_expert, k.stream);
+                fork_open_ = false;
+                experts_finish(ec, mf, rows, k.stream);
+            } else {
+                experts_down(ec, mf, rows, k.stream);
+            }
         } else {
-            experts_down(ec, mf, rows, k.stream);
+            // a layer whose experts are not the tile formats (the Q8_0 last layer of an NVFP4 pack): the grouped MMQ
+            // kernels on the MLP input's q8_1, then the finish
+            bk::quantize_q8_1_rows(nrm, rows, E, x.xq_[0], k.stream);
+            bk::native_expert_grouped(ec.L, x.ex_ptr_, x.ex_start_, x.ex_ng_, x.ex_dst_, x.ex_tok_,
+                                      std::min(rows * g_.n_used, g_.n_expert), rows * g_.n_used, x.xq_[0], x.ex_scr_,
+                                      x.ex_rows_, k.stream);
+            if (on_cpu) {
+                sh_->cpu->finish(l, rows, ids, x.ex_rows_, k.ex_tally + (size_t) l * g_.n_expert, k.stream);
+                fork_open_ = false;
+            }
+            moe_finish(mf, rows, k.stream);
         }
     }
 

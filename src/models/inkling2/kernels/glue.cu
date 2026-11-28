@@ -833,6 +833,57 @@ __global__ void __launch_bounds__(kThreads) post_attn_kernel(PostAttn a) {
     norm_out(mixed, nw, a.eps, nullptr, a.xh, a.xh_bf16, a.norm_out, r, red);
 }
 
+// Block (row, 256 channels), a thread a channel: the experts' weighted sums of this row and the rows before it in the
+// window that its convolution reads, the ring for the positions before the window, plus the residual; the ring takes
+// this row's sum. A layer whose experts are not the tile formats (a Q8_0 one in an NVFP4 pack) finishes here, its rows
+// written by native_expert_grouped.
+__global__ void __launch_bounds__(256) moe_finish_kernel(MoeFinish a) {
+    const int r = blockIdx.x;
+    const int c = blockIdx.y * 256 + threadIdx.x;
+    // a batch window's row: its conversation's ring, and its rows of the window from its segment's first
+    const bk::WindowSegs& at = seg_table(a.seg);
+    const int sk = bk::seg_of(at, r), first = at.n > 0 ? at.row0[sk] : 0;
+    float* const ring = at.n > 0 ? a.seg.c[sk].m_ring : a.ring;
+    float taps[kConv];   // read while the kernel before finishes
+#pragma unroll
+    for (int j = 0; j < kConv; ++j) taps[j] = a.taps[c * kConv + (kConv - 1 - j)];
+    if (threadIdx.x < kConv - 1) {   // the block's ring entries of the three positions before this row into L2
+        const int pj = a.pos[r] - 1 - (int) threadIdx.x;
+        if (pj >= 0) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900   // no bulk prefetch below 9.0: a line at a time
+            for (int q = 0; q < 256 * 4; q += 128)
+                asm volatile("prefetch.global.L2 [%0];" ::"l"((const char*) (ring + (size_t) (pj % kConvRing) * kWidth + blockIdx.y * 256) + q));
+#else
+            asm volatile("cp.async.bulk.prefetch.L2.global [%0], %1;" ::"l"(ring + (size_t) (pj % kConvRing) * kWidth + blockIdx.y * 256),
+                         "r"(256u * 4u) : "memory");
+#endif
+        }
+    }
+    bk::pdl_wait();
+    bk::pdl_launch_dependents();
+    {
+        float acc = 0.f, x0 = 0.f;
+#pragma unroll
+        for (int j = 0; j < kConv; ++j) {
+            float x;
+            if (r - j >= first) {
+                x = 0.f;
+                for (int s = 0; s < a.k; ++s) x = fmaf(a.w[(r - j) * a.k + s], a.rows[((size_t) (r - j) * a.k + s) * kWidth + c], x);
+            } else {
+                const int p = a.pos[r] - j;
+                x = p < 0 ? 0.f : ring[(size_t) (p % kConvRing) * kWidth + c];
+            }
+            if (j == 0) x0 = x;
+            acc = fmaf(taps[j], x, acc);
+        }
+        const size_t i = (size_t) r * kWidth + c;
+        const float y = __fmul_rn(acc + x0, rsqrtf((float) kConv + 1.f)) + a.resid[i];
+        a.out[i] = y;
+        if (a.tap) a.tap[i] = y;
+        ring[(size_t) (a.pos[r] % kConvRing) * kWidth + c] = x0;
+    }
+}
+
 void check_rows(int rows, const char* what) {
     if (rows > kBatchRows) throw std::runtime_error(std::string("inkling2 ") + what + ": more rows than a batch window");
 }
@@ -900,6 +951,13 @@ void post_attn(const PostAttn& a, int rows, void* stream) {
     if (a.n_blocks + (a.boundary ? 1 : 0) + 1 > kMaxMix) throw std::runtime_error("inkling2 post_attn: blocks");
     bk::launch_pdl(post_attn_kernel, dim3((unsigned) rows), dim3(kThreads), 0, (cudaStream_t) stream, a);
     check("post_attn");
+}
+
+void moe_finish(const MoeFinish& a, int rows, void* stream) {
+    if (rows <= 0) return;
+    check_rows(rows, "moe_finish");
+    bk::launch_pdl(moe_finish_kernel, dim3((unsigned) rows, kWidth / 256), dim3(256), 0, (cudaStream_t) stream, a);
+    check("moe_finish");
 }
 
 }  // namespace basalt::models::inkling2

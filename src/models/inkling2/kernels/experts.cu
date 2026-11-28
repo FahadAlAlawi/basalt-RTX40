@@ -176,6 +176,10 @@ void check_call(const ExpertCall& e, const char* what) {
 
 }  // namespace
 
+bool expert_tile_layout(int gu_type, int d_type, int64_t n_embd, int64_t n_ff) noexcept {
+    return (gu_type == xt::kNvfp4 || gu_type == xt::kMxfp8) && d_type == gu_type && n_embd == kWidth && n_ff == kFf;
+}
+
 size_t expert_h_bytes(int pairs, int64_t n_ff) { return (size_t) pairs * (size_t) n_ff * 2; }
 
 size_t expert_tickets() { return (size_t) bk::kWindowSegsMax * (kWidth / xt::kTicketCh); }
