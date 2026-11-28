@@ -435,9 +435,9 @@ def make_handler(target: Service | Router):
                 self.svc.monitor.json(code, obj)
             if self.sse_open:
                 return self._stream_error(obj)
-            body = json.dumps(obj, ensure_ascii=False).encode()
+            body = json.dumps(obj, ensure_ascii=True).encode("ascii")
             self.send_response(code)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", "application/json; charset=utf-8")
             self._cors()
             for k, v in (headers or {}).items():
                 self.send_header(k, v)
