@@ -278,3 +278,29 @@ Two Blackwell-only expert paths landed in files this build compiles, plus a pack
 Proved on one Ada card: 118 CPU / 172 GPU tests, the qwen4exp ppl/KL gate byte-identical to the 0.5.7-rtx40.0.3
 baseline (3060/3060 rows, max |dNLL| 0.000000), `serve/tests` 1570 OK (45 skipped), and Inkling 2 (the DQ8 pack)
 answering through serve.
+
+## 2026-11-28: Gemma 4's prompt experts on 8.9 (the grouped native kernels)
+
+`e284ecf9` compiles `gemma4` into this build, but it could not run a prompt: `src/models/gemma4/prompt.cpp` reads its
+NVFP4 experts through `prefill::fp4` (`src/prefill/moe_fp4.cu`), which `CMakeLists.txt` builds for `120a-real` alone.
+The first chunk died on `prefill fp4: plan blocks: no kernel image is available for execution on the device` and then
+read through the failed launch (access violation). This is not a kernel to port to 8.9: the FP4 block-scaled MMA has
+no 8.9 form, and the file is written around it.
+
+- The prompt's NVFP4 experts now take the route the model's own decode path takes: below compute capability 12.0
+  (`fp4_tensor_cores()`, the probe `inkling2/prompt.cpp` uses for its FP4 prompt products) the chunk's activations go
+  to q8_1 (`quantize_q8_1_rows`) and its (row, slot) pairs, one block of `kMmqPairs` = 2048 at a time (`moe_plan`
+  takes `kPlanMaxPairs` = 4096), through `native_expert_grouped`. `L.gelu = true` on every branch: Gemma 4's experts'
+  gated activation is GELU (tanh form), not SiLU, and the layout's flag covers the tile and the grouped kernels alike.
+  On 12.0+ the fp4 product runs as before.
+- Prompt and decode now read a pack's experts with the same kernels and the same scale tails, so the two agree by
+  construction. `PromptPath` gains the buffers (`xq_`, the plan's `ex_ptr_`/`ex_start_`/`ex_ng_`/`ex_dst_`/`ex_tok_`,
+  `ex_scr_`): ~25 MB of the chunk, which costs the VRAM tier two homes (108 of 128 experts per layer beside the prompt
+  workspaces, 110 without).
+- `gemma4_kernels_parity` already covers this arithmetic at this geometry (`native_expert_parity_gemma4`, the GELU
+  NVFP4 and MXFP8 experts against a double reference); the release gate for a Blackwell build is unchanged.
+
+Proved on one Ada card with `Gemma-4-26B-A4B-heretic.basalt` (17.16 GiB, 30 layers x 128 experts, all NVFP4): loads
+16.0 GiB (12.8 on the card, 3.2 in RAM) in 3.5 s, answers a 23-token prompt in 422 ms (53 tokens at 180 tok/s,
+`stop`), reads a 2,775-token prompt at 1,968 tok/s across two chunks, greedy output is identical run to run, and the
+gemma4 and native_expert tests (22) pass at 8.9.
