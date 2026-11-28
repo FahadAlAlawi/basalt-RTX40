@@ -418,3 +418,26 @@ Cold-server measurements on the 8090 config (the Hermes path), same pack, thinki
 So the pack answers correctly on that endpoint when tools are present, and drifts into "describe the prompt" when a
 large agent prompt arrives without them. Nothing the docs require is missing: thinking on, `--vision dynamic`,
 `--kv fp8`, and `data/profiles/gemma4-30x128.prof` is present and placed by the engine.
+
+### Both Gemma 4 launchers, verified (2026-11-29)
+
+`run_basalt_gemma4_long.bat`: detected the daily instance on 8090, stopped it, loaded the fine-tune at 262,144
+context - `placed cuda0 10.4GiB / ram 5.6GiB`, `ram-experts=4.5GB`, ready in the log; Arabic answers correct
+(`مسقط.`, and a proper sentence about the sea), decode 220 to 265 tok/s at short context.
+
+`run_basalt_gemma4.bat`: took the port back from the long instance and loaded the official pack at 65,536 -
+`placed cuda0 12.3GiB / ram 3.7GiB`. Switching either way is one double-click and needs no manual cleanup.
+
+Retrieval, same prompt on both packs (a code planted in 20,000 characters of prose, question after the text):
+
+| Placement | Result |
+|:--|:--|
+| needle at the end, 4,200-token prompt | `4827` (correct) |
+| needle at the start, the same prompt | `48` (cut short) |
+| needle mid-document, 4,200 tokens | "no code mentioned" |
+| needle mid-document, only 485 tokens | rambled instead of answering |
+| needle alone | `4827` |
+
+So the answer is reliable when the fact sits at the end of the prompt and unreliable in the middle even at short
+context - a lost-in-the-middle effect of this model, identical on the official pack, so not the port, the config or
+the fine-tune. Put the question after the text (as the API does) and keep the material the answer needs near it.
