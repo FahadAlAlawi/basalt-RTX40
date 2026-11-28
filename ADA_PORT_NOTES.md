@@ -575,3 +575,17 @@ thinking-budget wrap-up (the two-pass continuation), and this pack's reply after
 Both configs now run `reasoning-budget-tokens: 0` with `answer-room: 512`, so the answer still reserves room without
 the wrap-up pass. Residual: prompts like "write one sentence about the sea" can still come back as a plan - model, not
 the budget.
+
+### The real cause of the "planning text" answers: a channel-less thought
+
+Full inspection of a reply: the model writes its plan as ordinary text, then emits `<channel|>`, then the answer -
+it never opens `<|channel>thought`, so the parser's only reasoning trigger never fired and the plan was published as
+the answer (the answer sat after the marker, invisible if the client showed the whole content).
+
+`serve/models/gemma4.py:Gemma4Parser._content` now treats a `<channel|>` that appears without an opening `<|channel>`
+as the end of that plan: everything before it is `reasoning_content`, everything after is the answer. Verified live on
+8093: content `'مسقط'` (4 chars) with 283 characters of reasoning, where before the whole plan was content.
+
+The boundary this exposed: the model needs roughly 600 tokens to get from its plan to the marker. At `max_tokens` 200,
+300 or 400 it stops inside the plan (finish `stop`, no marker), and then the plan really is the answer - no parser can
+tell it apart. Clients must give it room (Hermes asks 32,375 once `model.context_length` is 32768, so it does).

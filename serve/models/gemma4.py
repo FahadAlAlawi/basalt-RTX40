@@ -175,7 +175,7 @@ class Gemma4Parser:
         return False
 
     def _content(self, out: list) -> bool:
-        tags = (CHANNEL, CALL) if self.calls else (CHANNEL,)
+        tags = (CHANNEL, CLOSE, CALL) if self.calls else (CHANNEL, CLOSE)
         found = [(i, t) for t in tags if (i := self.buf.find(t)) >= 0]
         if not found:
             keep = frontend.hold_back(self.buf, tags)
@@ -184,6 +184,14 @@ class Gemma4Parser:
                 self.buf = self.buf[len(self.buf) - keep:]
             return False
         at, tag = min(found)
+        if tag == CLOSE:
+            # This pack sometimes writes its plan as plain text and only closes the channel (`<channel|>`) before the
+            # answer, without opening one. The plan is reasoning, not the answer: without this the whole plan is what
+            # the reader sees, with the real answer buried after the marker.
+            if at:
+                out.append(Event("reasoning", self.buf[:at]))
+            self.buf = self.buf[at + len(CLOSE):]
+            return True
         if at:
             out.append(Event("content", self.buf[:at]))
         rest = self.buf[at:]
