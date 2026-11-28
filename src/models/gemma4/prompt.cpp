@@ -24,6 +24,25 @@ namespace mx8 = basalt::prefill::mxfp8;
 namespace fp4d = basalt::prefill::fp4_dense;
 
 constexpr int kTypeMxfp8 = 46;
+// The grouped native kernels take kPlanMaxPairs pairs a call at most; a block of this many keeps their scratch
+// (3 * pairs * n_ff_exp floats) small next to the chunk's own buffers.
+constexpr int kMmqPairs = 2048;
+
+namespace {
+// The FP4 block-scaled tensor cores exist from compute capability 12.0 (prefill_fp4 is built for it alone): below them
+// the NVFP4 experts take the grouped native kernels, which read NVFP4 on every card.  Per device: a layer split's cards
+// may differ.
+bool fp4_tensor_cores() {
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess) { (void) cudaGetLastError(); return false; }
+    int major = 0;
+    if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) {
+        (void) cudaGetLastError();
+        return false;
+    }
+    return major >= 12;
+}
+}  // namespace
 
 // One allocation carved into the chunk\x27s buffers; with no base it only counts, so the sizing and the allocation agree.
 struct PromptPath::Carve {
@@ -68,6 +87,18 @@ void PromptPath::layout(Carve& c, const Geometry& g, int64_t F, bool mlp_nvfp4, 
     a4h_ = c.take<uint8_t>(fp4::a4_bytes((int64_t) P, 2 * (int64_t) ((Fe + 127) / 128 * 128), (int) NE));
     gsh_ = c.take<float>(fp4::scale_count((int64_t) P, (int) NE));
     h_ = c.take<float>(P * Fe), ex_ = c.take<float>(P * E);
+    // the NVFP4 prompt experts' grouped path (below 12.0).  An MXFP8 pack reads its prompt experts on every card, so it
+    // needs none of it; the buffers a 12.0+ card would leave unused are ~25 MB of the chunk's plan.
+    if (!mxfp8) {
+        const size_t cap = std::min(P, (size_t) kMmqPairs);
+        xq_ = c.take<uint8_t>(C * (E / 32) * 36);   // q8_1: 32 values to 36 bytes
+        ex_ptr_ = c.take<unsigned long long>(cap);
+        ex_start_ = c.take<int32_t>(cap + 2);
+        ex_ng_ = c.take<int32_t>(1);
+        ex_dst_ = c.take<int32_t>(cap);
+        ex_tok_ = c.take<int32_t>(cap);
+        ex_scr_ = c.take<uint8_t>(bk::native_expert_scratch_bytes((int64_t) cap, (int64_t) Fe));
+    }
     if (!mxfp8) return;
     const size_t Fk = (Fe + 127) / 128 * 128;   // an MXFP8 down reads whole 128-value blocks: H's columns past Fe stay zero
     mxx_ = c.take<uint8_t>(mx8::act_bytes((int64_t) C, (int64_t) E));
@@ -302,7 +333,8 @@ void PromptPath::layers(int rows, int64_t pos0, bool span, const std::vector<Seg
             bk::moe_sort(ids_, rows, k, NE, sort_scr_, bounds_, tok_, dst_, exp_, st);
             const unsigned long long* blobs = tabs_ + (size_t) l * NE;
             if (staging_) cudaStreamWaitEvent(st, copied_[l & 1], 0);
-            const bk::NativeExpertLayout L = bk::native_expert_layout(w.gu_type, w.d_type, E, Fe);
+            bk::NativeExpertLayout L = bk::native_expert_layout(w.gu_type, w.d_type, E, Fe);
+            L.gelu = true;   // Gemma 4's experts' gated activation is GELU (tanh form), not SiLU
             if (w.gu_type == kTypeMxfp8) {   // E4M3 activations per 32 values; H rounded to fp16 between the products
                 const int64_t Fk = (Fe + 127) / 128 * 128;   // the down rows' padded width: H's columns past Fe stay zero
                 mx8::plan_blocks(bounds_, NE, mx_blk_, st);
@@ -317,7 +349,7 @@ void PromptPath::layers(int rows, int64_t pos0, bool span, const std::vector<Seg
                 dn.swiglu = false, dn.gelu = false, dn.ids = nullptr, dn.w_off = L.down_off, dn.w_rows = E, dn.w_cols = Fk;
                 dn.act = mxh_, dn.act_rows = P, dn.dst_f16 = nullptr, dn.dst = ex_, dn.dst_ids = dst_, dn.ld_dst = E;
                 mx8::run(dn, st);
-            } else {   // NVFP4
+            } else if (fp4_tensor_cores()) {   // NVFP4 on the FP4 tensor cores (12.0 and up)
                 fp4::plan_blocks(bounds_, NE, tile_off_, blk_off_, st);
                 fp4::quantize_tokens(xn_, rows, E, E, a4x_, gsx_, st, true);
                 fp4::Product up;
@@ -330,6 +362,19 @@ void PromptPath::layers(int rows, int64_t pos0, bool span, const std::vector<Seg
                 dn.swiglu = false, dn.gelu = false, dn.ids = nullptr, dn.w_off = L.down_off, dn.w_rows = E, dn.w_cols = Fe;
                 dn.a4 = a4h_, dn.gs = gsh_, dn.tile_off = tile_off_, dn.dst = ex_, dn.dst_ids = dst_, dn.ld_dst = E;
                 fp4::run(dn, st);
+            } else {   // below 12.0: the pairs through the grouped native kernels the decode path runs
+                // The FP4 block-scaled MMA has no form below 12.0 and prefill_fp4 is built for 12.0a alone, so the
+                // chunk's activations go to q8_1 and the pairs, one block at a time, through native_expert_grouped -
+                // the same kernels, GELU and pack scale tails the decode path reads, so prompt and decode agree.
+                bk::quantize_q8_1_rows(xn_, rows, E, xq_, st);
+                const int cap = std::min(P, kMmqPairs), rows_b = std::max(1, cap / k);
+                for (int r0 = 0; r0 < rows; r0 += rows_b) {
+                    const int rb = std::min(rows_b, rows - r0), pb = rb * k;
+                    bk::moe_plan(ids_ + (size_t) r0 * k, rb, k, NE, blobs, ex_ptr_, ex_start_, ex_ng_, ex_dst_, ex_tok_, st);
+                    bk::native_expert_grouped(L, ex_ptr_, ex_start_, ex_ng_, ex_dst_, ex_tok_, std::min(pb, NE), pb,
+                                              (const uint8_t*) xq_ + (size_t) r0 * (E / 32) * 36, ex_scr_,
+                                              ex_ + (size_t) r0 * E, st);
+                }
             }
             if (staging_) {   // the buffer is free for the layer after the next
                 cudaEventRecord(done_[l & 1], st);
