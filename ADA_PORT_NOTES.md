@@ -497,3 +497,20 @@ and `gemma4_long.json` at 262,144 (`run_basalt_gemma4_long.bat`), both on 8093. 
 references `Gemma-4-26B-A4B-it-NVFP4-F8.basalt` any more. The Hermes provider `basalt-gemma4` now names
 `Gemma 4 26B A4B heretic`. Verified on 8093: ctx 65,536 loaded, 12.3 GiB card / 3.7 GiB RAM, `مسقط` and a proper
 Arabic sentence.
+
+### Why "prompt + max_new exceeds the context" happened, and the two fixes
+
+Hermes asks for `max_tokens ≈ context − 393`. With the 65K config that means `18,068 + 65,143 > 65,536`: the engine
+refuses (it never truncates). Raising the context cannot help - the client's ask scales with it.
+
+- **Engine side:** the server's `fit-max-tokens` clamp runs before the engine tokenizes the prompt, so it clamps against
+  an estimate (a logged case used 377 tokens: `262,144 − 8 − 377 = 261,759`, which the engine then rejected against a
+  real 15,590-token prompt). `serve/prompt.py`'s `settle()` would do it right from the engine's count; the text-prompt
+  (GENT) path never reaches it. `engine.fit-max-tokens: true` is set anyway.
+- **Client side (the fix that works):** `agent.max_tokens: 2048` in `%LOCALAPPDATA%\hermes\config.yaml`, so Hermes stops
+  asking for the whole context. With it, an 18K-token prompt is accepted instead of refused.
+
+Both Gemma 4 configs are 262,144 (256K) as requested, heretic pack only, on 8093.
+
+Residual, and it is the model: with an 18K-token prompt the accepted request returns `content: "\n"` - the thought takes
+its whole budget and nothing is left to say. Short and medium prompts answer correctly on the same server.
