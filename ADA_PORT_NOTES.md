@@ -363,3 +363,31 @@ capacity, not quality, until a reference comparison exists.
   decode and 6,061 tok/s prompt at 16K with 24/128 experts in RAM. On Ada the decode band matches (180 tok/s at 8K
   context here) but prefill is about a third of it: below 12.0 the prompt experts run the grouped native kernels
   instead of the FP4 tensor cores.
+
+## Gemma 4 behind an agent-style prompt
+
+A report of "answers in English about another topic, or empty" reproduced as a prompt-size effect, not an engine
+fault. Same pack, same server config, same GPU; one-word questions behind different system prompts:
+
+| prompt | thinking | result |
+|:--|:--|:--|
+| 1,120 tokens, "coding agent" text + six tool schemas | off (`none`) | the plan itself as the answer ("Role: ...", a JSON status block), `finish=length` |
+| the same | medium | thought split correctly; English content empty (`"\n"`), Arabic answered (`مسقط`) |
+| 429 tokens, short persona + the same six tools | medium | correct in both languages |
+| 200 tokens, no tools | off or medium | correct |
+
+The model thinks 1,400 to 2,900 characters for a one-word question once the prompt is large, and at 1,120 tokens it
+often ends the turn after thinking (content `"\n"`) or echoes the question. Both packs do this: the fine-tune echoes
+on English and runs into `max_tokens` on Arabic, the official pack returns empty content on English.
+
+The mechanism behind the English answers: with thinking off, the template closes an empty thought channel
+(`<|turn>model\n<|channel>thought\n<channel|>`), and the model then writes its plan as ordinary content. Raising
+`max_tokens` does not help (900 was still empty); capping the thought budget does not either.
+
+Operating envelope measured here: keep the system prompt plus tools under roughly 500 tokens, thinking on, and the
+packs answer correctly in Arabic and English. A client that always sends a multi-thousand-token agent prompt
+(skills list, memory, tool schemas) sits outside it, which is why the same packs look broken there.
+
+Server note: an engine instance left running on the port (`basalt.exe --serve --model ...`) blocks the config-driven
+server with "port in use", and then the client talks to that instance instead. Check the listener before blaming a
+config.
