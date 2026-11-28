@@ -302,5 +302,26 @@ no 8.9 form, and the file is written around it.
 
 Proved on one Ada card with `Gemma-4-26B-A4B-heretic.basalt` (17.16 GiB, 30 layers x 128 experts, all NVFP4): loads
 16.0 GiB (12.8 on the card, 3.2 in RAM) in 3.5 s, answers a 23-token prompt in 422 ms (53 tokens at 180 tok/s,
-`stop`), reads a 2,775-token prompt at 1,968 tok/s across two chunks, greedy output is identical run to run, and the
-gemma4 and native_expert tests (22) pass at 8.9.
+`stop`), reads a 2,775-token prompt at 1,968 tok/s across two chunks, and the gemma4 and native_expert tests (22) pass
+at 8.9.
+
+### What the stress runs showed (the same pack, 262,144 context, kv fp8)
+
+- **Long context reads at 2,200 down to 1,430 tok/s**: 8,316 tokens 2,200, 33,666 2,150, 68,386 1,979, 137,826 1,708,
+  214,231 1,476. Decode falls 108 -> 62 tok/s along that ladder (KV growth). A prompt of 263,826 tokens against
+  262,144 is refused cleanly ("requests are never truncated") and the engine stays loaded — nothing is cut.
+- **Retrieval works at 89K with thinking on** (the code placed in the first line is answered correctly); at 214K the
+  same model reasons for 304 tokens and then ends the turn with no content, deterministically.
+- **30-request soak** (short / 2.8K / 21.7K prompts at temperature 0.5): no error, no restart, no slowdown; 23 of 30
+  answered, the other 7 closed a thought channel and stopped with an empty reply. Repeat runs of one such prompt gave
+  the empty reply 4 of 4 times, so that is the fine-tune's behaviour, not sampling noise.
+- **Greedy output repeats within a warm expert tier** (4 of 4 identical at 14,590 and at 6,050 tokens with the prompt
+  cache off), but the **first request after load can differ**: the tier is cold, and a different home for an expert
+  changes the last bits. Greedy equivalence across a cold start is not a property of a RAM-spilling pack.
+- **Prefix reuse is exact**: the same 14,590-token prompt reuses 14,589 tokens (`1 read`, 208 tok/s) and returns the
+  same bytes. A repeated request that *looks* different is the conversation checkpoint doing its job — the prompt
+  grows by the previous answer (14,651 = 14,589 reused + 62 read), so it is not the same request.
+- **Tools, JSON and reading**: a function call comes back as `tool_calls` with `{"city": "Muscat"}`, a JSON request
+  parses, and an invoice image is read exactly (three line items and the total, no invented numbers).
+- **KV at 32K**: fp8 leaves 12.6 GiB of weights+experts on the card and 3.4 GiB in RAM, fp16 12.1 / 3.9; prefill is
+  unchanged (2,280 tok/s at 8K, 2,193 at 20K) and decode is within ~10% either way.
