@@ -208,6 +208,12 @@ jobs:
             body=$(ctest --test-dir build -R "^${t}$" --output-on-failure --timeout 300 2>&1 | tail -n 12 | sed 's/%/%25/g' | awk 'NR>1{printf "%%0A"} {printf "%s", $0} END{printf "\n"}')
             echo "::error title=CPU test failed: ${t}::${body}"
           done < "$RUNNER_TEMP/failed.txt"
+          # When the summary named nothing (a failure before ctest, or a line the awk above does not know), the tail is the
+          # only trace a reader gets without log access.
+          if [ ! -s "$RUNNER_TEMP/failed.txt" ]; then
+            body=$(tail -n 40 "$log" | sed 's/%/%25/g' | awk 'NR>1{printf "%%0A"} {printf "%s", $0} END{printf "\n"}')
+            echo "::error title=CPU tests failed, no test named in the summary::${body}"
+          fi
           exit $rc
 
       - name: Upload test logs
@@ -275,4 +281,10 @@ jobs:
             body=$(ctest --test-dir build -R "^${t}$" --output-on-failure --timeout 300 2>&1 | tail -n 12 | sed 's/%/%25/g' | awk 'NR>1{printf "%%0A"} {printf "%s", $0} END{printf "\n"}')
             echo "::error title=CPU test failed: ${t}::${body}"
           done < "$RUNNER_TEMP/failed.txt"
+          # When the summary named nothing (a failure before ctest, or a line the awk above does not know), the tail is the
+          # only trace a reader gets without log access.
+          if [ ! -s "$RUNNER_TEMP/failed.txt" ]; then
+            body=$(tail -n 40 "$log" | sed 's/%/%25/g' | awk 'NR>1{printf "%%0A"} {printf "%s", $0} END{printf "\n"}')
+            echo "::error title=CPU tests failed, no test named in the summary::${body}"
+          fi
           exit $rc
