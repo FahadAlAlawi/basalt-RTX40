@@ -2,6 +2,8 @@
 
 A mixture-of-experts model built on the Qwen3.5/3.8 hybrid stack (`qwen35moe`). Runs on one Blackwell GPU with the same command as any model: `basalt serve PACK`. What it supports next to the others: [models](index.md). Rounding and quality: [precision](../precision/qwen38-35b-a3b.md).
 
+This fork's Ada (sm_89) build serves it with the same command, but the pack is ~21.1 GiB with the experts resident and the model is one card, so it needs a card larger than 16 GiB - a 16 GiB RTX 40 card stops at the experts' allocation ([precision](../precision/qwen35moe.md)).
+
 ## Pack
 
 One `.basalt` file (~21.1 GiB) converted from the BF16 checkpoint, with routed experts rounded to 4-bit NVFP4 on the GPU and the MTP drafter included:
