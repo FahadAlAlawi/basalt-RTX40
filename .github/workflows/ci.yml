@@ -196,7 +196,19 @@ jobs:
         run: |
           mkdir -p build/tmp
           export TEMP="$PWD/build/tmp" TMP="$PWD/build/tmp" TMPDIR="$PWD/build/tmp"
-          ctest --test-dir build -L cpu -LE avx512 -j 4 --output-on-failure --timeout 300
+          log="$RUNNER_TEMP/cpu-tests.log"
+          set +e
+          ctest --test-dir build -L cpu -LE avx512 -j 4 --output-on-failure --timeout 300 2>&1 | tee "$log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          # A red job must say which test failed: the log below needs admin rights, the annotation does not.
+          awk '/The following tests FAILED/{f=1; next} f && /^[[:space:]]+[0-9]+ - /{sub(/^[[:space:]]+[0-9]+ - /, ""); sub(/ \(.*$/, ""); print}' "$log" > "$RUNNER_TEMP/failed.txt"
+          while IFS= read -r t; do
+            [ -n "$t" ] || continue
+            body=$(ctest --test-dir build -R "^${t}$" --output-on-failure --timeout 300 2>&1 | tail -n 12 | sed 's/%/%25/g' | awk 'NR>1{printf "%%0A"} {printf "%s", $0} END{printf "\n"}')
+            echo "::error title=CPU test failed: ${t}::${body}"
+          done < "$RUNNER_TEMP/failed.txt"
+          exit $rc
 
       - name: Upload test logs
         if: failure()
@@ -251,4 +263,16 @@ jobs:
         run: |
           mkdir -p build/tmp
           export TEMP="$PWD/build/tmp" TMP="$PWD/build/tmp" TMPDIR="$PWD/build/tmp"
-          ctest --test-dir build -L cpu -LE avx512 -j 4 --output-on-failure --timeout 300
+          log="$RUNNER_TEMP/cpu-tests.log"
+          set +e
+          ctest --test-dir build -L cpu -LE avx512 -j 4 --output-on-failure --timeout 300 2>&1 | tee "$log"
+          rc=${PIPESTATUS[0]}
+          set -e
+          # A red job must say which test failed: the log below needs admin rights, the annotation does not.
+          awk '/The following tests FAILED/{f=1; next} f && /^[[:space:]]+[0-9]+ - /{sub(/^[[:space:]]+[0-9]+ - /, ""); sub(/ \(.*$/, ""); print}' "$log" > "$RUNNER_TEMP/failed.txt"
+          while IFS= read -r t; do
+            [ -n "$t" ] || continue
+            body=$(ctest --test-dir build -R "^${t}$" --output-on-failure --timeout 300 2>&1 | tail -n 12 | sed 's/%/%25/g' | awk 'NR>1{printf "%%0A"} {printf "%s", $0} END{printf "\n"}')
+            echo "::error title=CPU test failed: ${t}::${body}"
+          done < "$RUNNER_TEMP/failed.txt"
+          exit $rc
