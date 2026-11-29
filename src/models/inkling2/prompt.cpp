@@ -633,7 +633,10 @@ private:
         } tap_bind{this};
         struct Narrow {   // a read that ends any other way: after the drain, and only what the drain confirmed
             Prompt* p;
-            ~Narrow() { (void) p->narrow(p->drained_); }
+            ~Narrow() {
+                (void) p->narrow(p->drained_);
+                if (p->zha_ && p->drained_) p->zha_->release_prompt_wk(p->strm());
+            }
         } narrow_after{this};
         struct Guard {
             Prompt* p;
@@ -687,6 +690,7 @@ private:
         if (lane_[0].copy && cudaStreamSynchronize(lane_[0].copy) != cudaSuccess)
             return {model::Status::Error, "inkling2: the prompt staging failed"};
         if (!narrow(true)) return {model::Status::Error, "inkling2: a long prompt read's borrowed memory did not all come back"};
+        if (zha_) zha_->release_prompt_wk(strm());
         guard.armed = false;
         if (r.progress && reported > 0) r.progress(reported);
         if (paused > 0) {
