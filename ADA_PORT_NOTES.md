@@ -257,6 +257,44 @@ are dropped: only code reachable from a compiled kernel must compile for sm_89.
   parity tests (`iq_*`, `dec_moe_parity_kq`, `prefill_mmq_*`, `native_expert_parity_*`). 27B-class
   and Hy4 packs are kernel-verified on 8.9; end-to-end runs depend on having the pack.
 
+## 2026-11-29: upstream `8ae27925` (Qwen3.8-35B-A3B, the 32-value-head GDN, the drafter's graph steps)
+
+The 28-commit wave adds one architecture, `qwen35moe`, hosted by the dense stack beside `qwen35`: 40 layers, hidden
+2,048, **32** GDN value heads, a routed-expert FFN (256 experts a layer, top-8, one gated shared expert) and its own MTP
+drafter. Two of those numbers land in shared kernel files, so the wave is not model-gated end to end:
+
+- **The GDN kernels take the value-head count as a template parameter** (`HV` 48 or 32): `gdn_prompt.cu`'s gates, conv,
+  prep and recurrence, `gdn_window.cu`'s decode gates (plus `NJ = 8` for hidden 2,048, and 2,048 accepted by
+  `dec_gdn_rec_supported`), and `gdn_gating_proj` in `dense_ops.cu`. The fork's cluster-free flat form there
+  (`gdn_gating_proj_flat_kernel`) is templated on the same `GP_HV` and dispatched 32/48 exactly as the cluster form is;
+  each instantiation runs upstream's arithmetic, so every gate is the bit it was on 12.0 and the 48-head path qwen4exp
+  decodes through is unchanged (the gate below is byte-identical).
+- **The routed experts' INT8 path is arch-neutral and runs unchanged**: `src/kernels/cuda/moe_ffn.cu` decodes each E2M1
+  code to twice its value in INT8 through two byte permutes and multiplies with `__dp4a`; `moe_ffn_parity` passes on the
+  4080 (bit-exact against the CPU for the same INT8 rounding, and window-width invariant bitwise).
+- **The prompt path's grouped FP4 product is Blackwell's alone** (`prefill::fp4`; `prefill_fp4` is built for `120a-real`).
+  `moe_apply` now asks `fp4_tensor_cores()` (declared in `dense/internal.hpp`, cached per device in `dense/model.cpp`)
+  before it takes that branch; below 12.0 the same pairs run through the INT8 kernels the decode windows use, so on Ada
+  a prompt chunk and a decode window give the same bits. The four FP4 scratch buffers (the SwiGLU rows and both
+  activation plane sets, about a third of the layer's tile) are not allocated there either.
+- **What that costs, and what it does not reach:** the pack is ~21.1 GiB with the experts resident, the model refuses `peer` and
+  `split` by design, and `decode_planes` keeps a second, `Q8_0`-as-planes copy of the dense matrices for the decode windows, so a
+  16 GiB Ada card cannot hold it - `plan_experts` stops the load with the out-of-device-memory line before any kernel runs. The
+  rest of the wave is arch-neutral and in the build: the MTP drafter's CUDA-graph steps (`mtp_step`, captured on their first run),
+  its reduced 65,536-row draft vocabulary (a proposal the full head verifies), and the Windows job object that takes the engine
+  and the Python server with a killed launcher (verified here by force-killing the launcher: no `basalt.exe`, no `:8090`
+  listener, 0 MiB on the card).
+
+Verification of this merge (warm tree, six-model sm_89 build, 306 targets): 0 `FAILED:` lines; CPU 123/123; the touched
+kernels' GPU set 19/19 at `-j1` (`moe_ffn_parity`, `q8_wide_window_test`, the `gdn_*` parities, `dense_ops_parity`,
+`window_gemm_parity`, `q8_gemm_test`, three models' kernel parities; `qwen35_moe_parity_test` skips without a pack); the
+gate against the frozen `gate_rtx40_v010/rows.tsv`: rows 3060 identical 3060 (100.00%), max |dNLL| 0.000000, `cmp`
+silent; serve 1577 passed / 45 skipped / 1820 subtests, tools 106 / 19, converter 229 OK, migrations 15 OK.
+
+For a conversion on Ada, `tools/convert/fp4q_cuda.cu` is arch-neutral but its build line is `-arch=sm_120`: on 8.9 build
+the dll with `-arch=sm_89` (any capability works; only its `__constant__` load has to find an image) or leave it absent,
+where `fp4q_cuda.py` falls back to the numpy reference - slower, the same bytes.
+
 ## 2026-11-28: upstream `e284ecf9` (Gemma 4, the expert tile, the stream grids)
 
 Two Blackwell-only expert paths landed in files this build compiles, plus a pack-compatibility gap the suites do not see:
