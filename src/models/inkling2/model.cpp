@@ -777,7 +777,6 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
                         for (int l = 0; l < g.n_layers; ++l)
                             for (int e = 0; e < g.n_expert; ++e)
                                 if (!on_card(l, e)) spill_order_.emplace_back(l, e);
-                    elastic_ = keep < 0 && (want > core::kElasticKvBase || zha_.enabled);
                     std::vector<int> visits((size_t) g.n_layers, 0);
                     for (const Visit& v : g.visits) ++visits[(size_t) v.layer];
                     heat_.start((size_t) g.n_layers * g.n_expert, g.n_expert, spill_order_, visits);
@@ -1540,6 +1539,9 @@ model::Result InklingModel::attach(const model::LoadRequest&, std::vector<std::u
         platform::ram_guard_reclaim_view(experts_map_->data(), experts_map_->size());
     }
     if (copies()) {   // the sessions' buffers are in place (an elastic spill's caches back only their base): the RAM experts
+=======
+    if (copies()) {   // the sessions' buffers are in place (their caches back only what the pool gave them): the RAM experts
+>>>>>>> 351f8052 (inkling2: expert copies follow the conversation at every context)
                       // come back while the card has room beyond its spare
         size_t was_b = 0, free_b = 0, total_b = 0;
         basalt::core::gpu_mem_info(&was_b, &total_b);
@@ -2023,7 +2025,7 @@ bool InklingModel::demote(uint64_t bytes, uint64_t& freed) {
 }
 
 int InklingModel::rebalance(int max_swaps) {
-    if (!elastic_ || lent_ || wedged() || copies_retired_ || copy_slots_.empty() || max_swaps <= 0) return 0;
+    if (!copies() || lent_ || wedged() || copies_retired_ || copy_slots_.empty() || max_swaps <= 0) return 0;
     size_t free_b = 0, total_b = 0;
     if (basalt::core::gpu_mem_info(&free_b, &total_b) == cudaSuccess) {
         const uint64_t target = held_free(kCardSpare);
@@ -2092,7 +2094,7 @@ bool InklingModel::set_prompt_arena(uint8_t* base, uint64_t bytes) {
 // path's view of the staging) stay as they are.
 bool InklingModel::loan_ready() {
     if (loan_state_ != 0) return loan_state_ > 0;
-    if (!copies() || sessions() != 1 || cards() != 1 || !loan_arena_ || spill_.ram.empty() || !core::vmm::supported()) return false;
+    if (!copies() || sessions() != 1 || cards() != 1 || !loan_arena_ || spill_order_.empty() || !core::vmm::supported()) return false;
     loan_state_ = -1;
     if (cudaHostAlloc((void**) &loan_addr_, spill_.ram.size() * sizeof(unsigned long long), cudaHostAllocPortable) != cudaSuccess) {
         cudaGetLastError();
