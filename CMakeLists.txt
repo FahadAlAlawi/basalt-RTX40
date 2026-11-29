@@ -943,7 +943,9 @@ basalt_ship_to_bin(basalt)
 # the executable links cuBLAS, whose runtime DLL the hosted Windows runner lacks (only the development files are installed),
 # so it cannot start there; the Linux run covers the flag for every platform
 if(BUILD_TESTING AND NOT WIN32)
-  string(REPLACE "." "\\." _version_regex "${PROJECT_VERSION}")
+  # the version this build reports: BASALT_REPORTED_VERSION is the fork's own line (version-rtx40.txt) and falls back to
+  # upstream's PROJECT_VERSION on a tree without it, so the flag is checked against what the binary actually prints
+  string(REPLACE "." "\\." _version_regex "${BASALT_REPORTED_VERSION}")
   basalt_cpu_test(NAME version_flag_test COMMAND basalt --version)
   set_tests_properties(version_flag_test PROPERTIES PASS_REGULAR_EXPRESSION "^v${_version_regex}\r?\n$")
 endif()
