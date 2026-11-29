@@ -247,8 +247,8 @@ are dropped: only code reachable from a compiled kernel must compile for sm_89.
 
 ## Current state
 
-- The suite on one Ada card passes: CPU 109/109, GPU 163/163 (the skips are missing packs
-  and two-card rigs). Greedy and sampled output with swaps off are
+- The suite on one Ada card passes: CPU 123/123, GPU 177/177 (the skips are missing packs, two-card rigs and the
+  FP4-tensor-core tests). Greedy and sampled output with swaps off are
   identical to the pre-port baseline with `--kv int8`; with the default fp16 KV they differ from the
   first token on by upstream's own design (its fp16 prompt attention rounds q and p to fp16 and runs
   one fp16 mma instead of hi + lo parts, c8f54503).
