@@ -1,0 +1,629 @@
+# Ada (sm_89) port of Basalt — technical notes
+
+Upstream Basalt is Blackwell-only (sm_120 / sm_120a). This port builds and runs the same engine on
+Ada Lovelace (compute capability 8.9, RTX 40-series) by giving every sm_90+ instruction a
+compile-out trap stub plus a runtime-dispatched fallback kernel — without changing what a Blackwell
+build sees: the sm_120 SASS of every file this port touches is upstream's, apart from two kernels in
+`verify_kernels.cu` whose constant-bank address load reads offset 8 instead of 0 (a module-scope
+sink added ahead of them in the address table; the instructions are the same). The first port
+changed 14 files; the sections below record what each newer upstream line needed on 8.9.
+
+## What sm_89 does not have (so what any compile error will be about)
+
+Thread-block clusters and distributed shared memory, TMA / `cp.async.bulk` and mbarrier
+`expect_tx`/`try_wait`, `griddepcontrol` (PDL), `fence.proxy.async`, `mul.bf16x2` (all sm_90+), and
+the block-scaled MMAs, `cvt e2m1` and the direct `cvt.rn.bf16x2.e4m3x2` (sm_120a / sm_100+).
+
+It does have int8, bf16, f16 and plain e4m3 `mma.sync` (whose e4m3 accumulation keeps too few bits
+for a W8A8 product — see the dense stack), `cvt.rn.f16x2.e4m3x2`, `cp.async`, and 99 KB opt-in
+shared memory per block. nvcc builds whole-program (no rdc), so unreachable `__device__` helpers
+are dropped: only code reachable from a compiled kernel must compile for sm_89.
+
+## The pattern, and how to diagnose a failure
+
+- Wrap sm_90+ instructions in `#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900` (files use local
+  names for it: `HC_SM90_ONLY`, `DM_SM90_ONLY`, `REC_NO_CLUSTER`, `INK_NO_CLUSTER`); the kernel
+  traps below that, and a **runtime** predicate picks the fallback so the trap is never launched.
+- Parity tests that freeze kernel bits per architecture go through `frozen_for_device`
+  (`kernels/test_util.hpp`): this port's values below compute 9.0, upstream's from 9.0 up.
+- An illegal-instruction or launch failure in a new build means a `__trap()` stub was launched:
+  rerun with `CUDA_LAUNCH_BLOCKING=1` (and `compute-sanitizer`) to find the kernel, then the
+  runtime predicate that should have excluded it.
+
+## Build and architecture rules
+
+- Windows needs Visual Studio 2022 C++ tools, CUDA 13.x, CMake 3.24+, Ninja (see
+  `docs/platforms.md`); a shell that does not load `vcvars64.bat` cannot find the toolchain.
+- Single-architecture Ada: `-DCMAKE_CUDA_ARCHITECTURES=89`. Mixed Blackwell + Ada:
+  `-DCMAKE_CUDA_ARCHITECTURES="120;89"`.
+- Upstream reads the target capability through `cmake/target_arch.cmake` and `core/cuda_cc.hpp`
+  (one 12.0 or 12.1 per build). This port lets `89` be built beside a Blackwell arch or alone; the
+  reference capability then stays 12.0, so message texts and the gpu_select rigs are unchanged.
+- `include/basalt/build_archs.hpp` (checked in `cli/gpu.cpp` and `core/device.cu`) refuses at
+  startup a card the build has no device code for — otherwise, say, a Blackwell card would run the
+  8.9 PTX with its sm_90 paths trapping. Upstream has no such gate.
+- `PEER_ADA=ON` (upstream's #343) means "add 89 to `CMAKE_CUDA_ARCHITECTURES`" here, since every
+  kernel has an 8.9 form.
+- Libraries upstream builds for `120a-real` only (`window_gemm`, `prefill_fp8`, the dense FP4
+  product `prefill_fp4_dense`, and the `narrow_bf16_parity` / `silu_parity` tests) build for
+  `BASALT_CUDA_ARCHS_A` instead: `120a-real` in a 120 build (bit-for-bit upstream's), `89-real` in
+  a pure 89 build. The MoE experts' FP4 kernels (`src/prefill/moe_fp4.cu`) stay `120a-real` and are
+  never launched on 8.9.
+- On a mixed set, FP4 prompt kernels run only when every engine card is 12.x
+  (`fp4_tensor_cores()`, `layout.cpp`; `fp4_cores()` itself answers per device, since the layer
+  split may pair a Blackwell and an Ada card), so all cards read NVFP4 prompts through MMQ; the
+  buffers, chunk plan, peer share and row rounding are card-independent, and `fp4_pack()` /
+  `fp4_every_layer()` decided once on the main card hold everywhere. Decode never uses FP4 tensor
+  cores, so only prompt speed pays the difference.
+
+## How the fallbacks are chosen
+
+- **GDN recurrence**: `dec_gdnf_mode()` (`gdn_window.cu`) returns 0 below sm_90, so `record_gdn.cpp`
+  takes the unfused sequence. `k_mid_ada` (`mid_chain_ada.cu`) is one persistent kernel bitwise
+  equal to the separate kernels after a join on the L2 read-ahead; `--exp mid_ada=0` runs the
+  separate kernels (gdn_conv_l2_multi, gdn_ab_multi, gdn_step_norm_multi, z on native_mmvq),
+  `--exp mid_ada=2` the kernel with z on dense_tc. Dev A/B: about +2 % decode over the split path.
+- **Dense projections**: the persistent `dense_tc` kernel (cp.async, int8 `mma.sync`) runs on 8.9;
+  its bulk-copy variants (tile, one-tile, pair) stay off through `tc_bulk_ok()`, and so does
+  `qsa_qproj_half` (`qsa_mid.cu`).
+- **Lazy GDN commit**: off below sm_90 (`lifecycle.cpp`) — its read-ahead blocks wait beside the
+  MoE grid and deadlock without PDL. The read-ahead itself (next layer's projections and FFN read
+  matrices into L2) runs alone instead, launched beside the combine (`gdn_l2_ahead` in
+  `record_moe.cpp`; `--exp l2_ahead=0` turns it off). Dev A/B: +0.7 % and +1.5 % decode, greedy
+  output unchanged.
+- **HC read**: one persistent kernel, `k_hc_ada` (`hc_read_ada.cu`), bitwise equal to hc8_gr's three
+  kernels when no side branch is open, after a join on the L2 read-ahead; `--exp hc_ada=0` runs the
+  three kernels. The router, the q8_1 rows and the draft graphs stay outside it. Dev A/B: about
+  +3 % decode over the split path.
+- **Draft reads**: the draft graphs' hyper-connection reads, their router and q8_1 rows run as one
+  kernel, `hc_fused_ada` (`hc_fused_ada.cu`), where `hc_fused` does not run (upstream's
+  `hc_fused_supported` already requires device major 12); verify stays on `k_hc_ada`;
+  `--exp hc_fused_ada=0` keeps the separate kernels. A one-row read takes fused_gr_read_multi's
+  bits instead of gr_read's, which only the drafts see — greedy, sampled with swaps off, and gate
+  rows at equal slots are identical. `hc_fused_ada_parity`: 0 differing cases at T 1..8, 0 of 208
+  stress reads, 0 stuck with 100 SMs held. Microbench, T = 1, hot/cold: read 24.4/32.7 ->
+  12.5/26.3 us; with the router 38.1/44.2 -> 17.0/33.4 us.
+- **Route**: without a peer, staged share or shared gate, `dec_moe_route` takes `dm_plan_ada_kernel`
+  (block 0 plans, the others go straight to the q8_1 rows) and `dm_ring_ada_kernel` (one block
+  publishes the header and x in 16-byte stores and rings; blocks for the warm-up's rows do not hold
+  the doorbell back, so those rows may land after it — which changes no output).
+  `--exp dm_route_ada=0` runs `dm_route_kernel`. `dm_route_ada_parity`: 0 differing bytes in 2560
+  cases; greedy identical. The pooled gain is small and mostly on prose (route busy time
+  7.6 -> 4.3 % of the cycle there); expert hit rates are unchanged.
+- **HC read + route together**: about +6 % decode end to end over the build without them (community
+  bench suite, rotated pairs); the gate's rows (100 chunks, T 3) stay byte-identical, greedy and
+  sampled with `--adapt-swaps 0`.
+- **PDL launches** (`launch_pdl`, `launch_dependent`) check `pdl_kernel_ok` and launch plain below
+  9.0: a programmatic edge without `griddepcontrol` only adds latency — 25 to 42 us once a
+  fork/join has moved the chain to another of the graph's internal streams.
+- **NVFP4 prefill**: `fp4_tensor_cores()` is true only for major >= 12, and `fp4_pack()`,
+  `fp4_every_layer()` and `fp4_l` (`experts.hpp`) depend on it, so NVFP4 experts take the MMQ path
+  (`src/prefill/mmq`, `mmq_nvfp4`) and the MMQ buffers are sized for every chunk length. A buffer
+  overflow or wrong-size error in prefill points first at `moe_bufs` / `group_rows_cap` in
+  `layout.cpp`.
+- **VRAM TMA expert kernel** (`dec_moe_vram` kind 1) is never selected by default (`dm_->vram` is
+  always -1 on 8.9).
+- **GDN split by key head** (`gs_split`): its Blackwell half used `dense_tc_pair` and the cluster
+  `dec_gdn_rec`, both unavailable on 8.9; it runs qkv and z as two `dense_proj` plus
+  `dec_gdn_rec_split` + `dec_gdn_rec_norm` (the same bits, `gdn_window.hpp`).
+- **Sampler / qsa_select cluster kernels** check the device major.
+- **DeepSeek-V4.1**: its kernels use no bulk copies, griddepcontrol or FP4 tensor cores, and DSpark
+  decodes MXFP4 in software. One kernel uses a cluster — the index key (`index_key_kernel`,
+  `attn_index.cu`, eight blocks a token); below 9.0 it compiles without its cluster and traps, and
+  `index_keys()` runs `index_key_block_kernel` instead (a block a token, the same row sums
+  `index_key_row` and finish `index_key_finish`, so the keys keep the cluster form's bits —
+  `block_sum`'s extra warps add zeros). The `ds41_*` parity tests pass on 8.9 (the peer test on one
+  card).
+- **Inkling 2** (`src/models/inkling2`) checks no compute capability. Its fused window attention (a
+  cluster of eight blocks) compiles out and traps below 9.0 (`INK_NO_CLUSTER`); `attention_window`
+  takes the split and the combine — upstream's own path for longer windows, the same bits. Its
+  prompt NVFP4 experts take MMQ below 12.x (`fp4_cores()`). Bulk L2 prefetches in its glue and ops
+  (and Hy4-flash's ops) run a line at a time below 9.0. Its tensor-core decode attention (#626,
+  #606) is f16 mma and ldmatrix sized by the card's opt-in limits — nothing to port — and the
+  `!cluster_device()` gate on the fused window stays beside upstream's `mma_decode()` route since
+  both send the window to the split kernels.
+- **Inkling's drafter pick (a real Ada codegen difference)**: `head_final_kernel` read the pick back
+  from the restrict-qualified `*prev` thread 0 stored; the sm_89 compiler hoists that load above the
+  barrier (sm_120's does not), so warps copied the previous draft's w1 row. Below 9.0 the pick comes
+  from shared memory (`inkling2_dspark_parity` checks the row). The batched `head_final_batch_kernel`
+  added later (0.5.7+79) needed the same fix: without it, batching drifted from solo in 5 of 64 ids
+  (worst confidence delta 0.13); with it the path is bitwise and the parity test passes unrelaxed.
+
+## The dense stack (Qwen3-27B class) on 8.9
+
+- The 27B pack takes 16.0 GiB on the card with its drafter — it fits a 16 GB Ada card. Every kernel
+  the stack calls has an 8.9 path, checked by upstream's kernel tests.
+- Decode windows: `window_gemm` (cp.async, bf16 mma) runs as on 12.0. Its NVFP4 codes decode by a
+  byte permute from the eight magnitudes' patterns, and its scale multiply is `fma.rn.bf16x2` with
+  a -0 addend (`narrow_bf16.cuh`) — the same bits as 12.0a's conversions and `mul.rn.bf16x2`
+  (`narrow_bf16_parity`: every input against the host values). `dec_gdn_rec` runs as
+  `dec_gdn_rec_split` + `dec_gdn_rec_norm` (the same bits, `state_out` included; the raw output in
+  `a.o`, or else `a.y`); batch windows use `dec_gdn_rec_seg_split` on every card;
+  `dec_gdn_rec_seg` refuses below 9.0.
+- `gdn_gating_proj` has a flat form: a block of 8 warps per 16 tokens, warp q taking the cluster
+  form's rank q (a copy of its loop, so the cluster kernel stays upstream's source), partials added
+  in rank order.
+- **FP8 W8A8 (`fp8::gemm`)**: 8.9's e4m3 mma aligns its products to the largest in a 14-bit window
+  that also holds the accumulator (f16 mma: 25 bits) — measured error 1.2e-3 of sum |w a| at K 6144
+  (1.5e-4 with each k32 step's sum moved into fp32) against the test's 1e-5. So the codes decode to
+  f16 (exact) and the product runs on f16 mma with fp32 accumulation: 1.6e-6, 134-161 TFLOP/s. The
+  FP8 tensor cores would reach 220-268 TFLOP/s (1.65-1.85x) at 1.5e-4 — an open item, since the
+  precision target forbids it. Only packs with F8_E4M3 projections call this.
+- **FP4 W4A4 (`fp4_dense`)**: on 8.9 `kernel_ada` runs one e4m3 mma m16n8k16 per 16-value scale
+  group from a zero accumulator, then adds the sum times the token's and the row's group scales in
+  one fp32 fma. Why it is exact: every E2M1 code is an E4M3 value; a group's code products are
+  multiples of 1/4 of at most 36, so all their bits lie within 8 bits of the largest product, inside
+  the 14-bit window, and the sum (at most 576) is exact in fp32. Codes become E4M3 bytes by a byte
+  permute; the epilogue is the TMA kernel's arithmetic; the quantizer rounds to E2M1 in software
+  (`nvfp4_planes.cu`'s rounding). Measured error of sum |w x| in `fp4_dense_tma_test`: plain 6.6e-8,
+  add 6.7e-8 (the f16 form it replaced: 6.4e-8, 8.4e-8); at 27B shapes gate (K 5120) 5.4e-8 and down
+  (K 17408) 1.7e-8, against 3.0e-7 and 8.3e-8 before. Speed: 1.60-1.68x the f16 form (e.g. gate+up
+  SwiGLU 213-215 against 128 TFLOP/s at 2048 tokens; down 172-175 against 107). Rows are bitwise at
+  any chunk length; the sums run in another order than 12.0's block-scaled mma, so an Ada card's
+  prompt rows are not a Blackwell card's bits.
+- Inkling's two prompt GEMMs added in 0.5.6 were built for sm_120a alone (Ada prompt runs stopped at
+  "no kernel image"); the Q8_0 projections take `gemm_ada_kernel` below 9.0 — the TMA kernel's tiles,
+  fragments and int32 block dots loaded by cp.async, which `q8_gemm_test` replays bit for bit. When
+  upstream later replaced the TMA kernels with two new ones whose tiles are kernel-local, the
+  file-scope set the Ada kernel reads was restored beside them and both new kernels took the
+  standard `< 900` trap (the dispatcher already keeps 8.9 on `gemm_ada_kernel`).
+- MXFP8 experts (e.g. Inkling's MX8 pack) run each K=32 block as two f16 `mma.sync` on exactly
+  decoded E4M3 codes with the UE8M0 scales on the block's sum — not the block-scaled mma's bits
+  (`moe_mxfp8_test` holds).
+
+## Expert-cache and L2 behaviour on Ada
+
+- Below 9.0 a decode window reads no experts into L2 beside the attention (upstream 6d7dc337): the
+  guessed experts' prefetch held the SMs at the wrong L1/shared-memory split and took the
+  attention's bandwidth. Plain decoding +12 %; conv/prose +2.9 / +4.7 %, same text, both packs alike.
+- Drafts accepted 56 / 97 / 40 % where a 5090 with the same build accepted 68 / 97.5 / 51 %: deep
+  speculative drafts pay off less on Ada; keep draft depth modest.
+- int8 KV roughly doubles what fits: a token's KV cache is 288 against 512 MiB at 16K, so int8 fits
+  about 1.68x the context of fp16 with the same expert residency; a short-context window costs the
+  same either way, so conv/struct/prose track the other texts. Experts stay on the card up to the
+  largest context that fits and move to RAM above it; #542's dead zone just past the limit (a few
+  tens of MiB that refused to start) was fixed upstream by #643.
+- Staging a share of each layer's CPU expert misses over PCIe during solo windows
+  (`--exp solo_stage=1`, `stage_frac`/`stage_min`; see `docs/configuration/diagnostics.md`) does not
+  pay: no share beats the plain path beyond noise, and the stage kernel, launch and join cost
+  0.2-0.5 ms a pass. Staging changes the sampled text, so retest over seeds.
+
+## Multi-card on Ada
+
+- GeForce cards have no GPU-to-GPU access; cards exchange data through pinned host buffers
+  (`StagedCopy`) and `cudaMemcpyPeer`, as upstream does. Every kernel choice (`dec_gdnf_mode`,
+  `tc_bulk_ok`, `hc_fused_supported`, `pdl_kernel_ok`, `fp4_cores`) is made per card, so in an
+  all-Ada setup each card takes the same 8.9 paths one card would.
+- 0.5.7's `gpu` + `gpu-mode` (`peer`/`split`/`tensor`) + `gpu-share` over the shared `model::GpuCards`
+  layer needed no kernel fallback — the whole delta adds no TMA, `tcgen05` or cluster instruction to
+  any file an 8.9 build compiles, only `ldmatrix` and `mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32`,
+  both native to sm_89. What Ada does need is the host rule: upstream's `gpu_main_supported()` is
+  sm_120 only, so `src/program/gpu_select.cpp` allows "12.0 or 8.9" for the main and the second
+  card, and `gpu_peer_supported()` is the same predicate because this build gives every kernel an
+  8.9 form.
+- For a single-card box the multi-card machinery is config-neutral: `gpu "0"` is "unchanged, and
+  silent", and `gpu-mode` is an error with one card.
+- `gdn_head_split_parity` runs on 8.9 (split recurrence only, both ranks on one card) and is bitwise
+  except one tolerance: the combined out projection's max error against the CPU must stay within 2x
+  the whole layer's and is 2.3-3.0x in 11 of 60 cases (RMS within 1.2x) — the rounding of a
+  two-part sum, the same arithmetic sm_120 uses; the threshold is left as it is. `dec_gdn_parity`
+  (modes 2 and 3 and the batch-window segment kernels) passes bitwise; `peer_share_parity` and
+  `ds41_peer_parity` pass with the share on one card. The two-card data paths (expert tier, layer
+  split with overlapped windows, prompt split, GDN/head split, DeepSeek's second tier) have not
+  been run on two physical Ada cards.
+
+## Test conventions, frozen values, known fails
+
+- sm_120-only tests skip below their compute capability: `hc_fused_parity`, `prefill_fp4_test`,
+  `mid_chain_hold*`, `qsa_mid_parity`.
+- Values frozen on Blackwell that take Ada entries (via `frozen_for_device`): the INT8 KV graph's PDL
+  launches, `gqa_window_parity` (the one-tile kernel's own 8.9 bits), Inkling's full-attention
+  hashes, and `gqa_attn_parity` (checked identical before and after upstream's next-chunk fetch by
+  undoing that change in a test build). The Ada window-ring hash moved with the 16-row window wave,
+  0x37a69c7be6281e30 -> 0xc31b1c9779f823ff (measured twice, identical; the reference check holds);
+  Blackwell's side keeps upstream's re-frozen 0x72538aec1379b868. The DS4.1 set on 8.9: router
+  f4ec7c76f483174c, gemv 258e734e874cae57, compressor d2ec8ec03dfea810, DSpark MoE
+  c7b1acee87ad0e77, and (since the dp4a rows of 0.3.2+80, which changed the bits by design)
+  9c13389dbf259e5f — the last one pins the kernel's own bits rather than a replaced kernel's.
+- Measuring on a dev box: plain basalt-bench enables the per-window log unless `--no-windows` (about
+  2 % slower — compare its tok/s only with its own), and it keeps the last of a repeated engine flag,
+  so two experiment gates go in one `--exp a=0,b=0`. Gate rows follow the GPU slot count, and a
+  bigger binary leaves less VRAM (a 24-slot drop changed nearly every row), so fix `--expert-cache`
+  when comparing builds — with it equal, rows are byte-identical. conv/prose texts move results more
+  than most changes do: compare over several seeds, and keep a look at `utilization.decoder` — a
+  background app once cost a conv run 21.5 % across every window width.
+- Known Windows fails unrelated to Ada: `file_expert_repin_test` assumes a registered copy's device
+  alias is its host address (true under Linux's unified addressing); `iq_avx512_test`'s rows differ
+  from its frozen hashes under MSVC (max rel error against double 4e-6); `ds41_vision_reserve_test`
+  trips because WDDM lets an allocation past free VRAM succeed in system memory.
+  `dense_ops_parity`'s old baseline (`bf16_rows_dot` + `gdn_gates` at T = 2048, 3.17e-4 against
+  3e-4) is its tf32 mma accumulating below fp32 — the engine no longer calls that path.
+  `prefill_mmq_mxfp4_test` fails IQ2_XS/IQ2_S gate/up (2.96e-4 against 1e-4) the same at every SM
+  count and on every architecture — not an 8.9 issue.
+- Fixed on the way, both not Ada-specific: the vision sidecar kept the image open until after its OK
+  line, so the server's delete failed on Windows (WinError 32) and every sidecar image request was
+  dropped; and the model-pack ctest entries were never registered because python3 was looked up
+  after them. The server does not parse `gpu_select.cpp`'s error strings.
+
+## Current state
+
+- The suite on one Ada card passes: CPU 123/123, GPU 177/177 (the skips are missing packs, two-card rigs and the
+  FP4-tensor-core tests). Greedy and sampled output with swaps off are
+  identical to the pre-port baseline with `--kv int8`; with the default fp16 KV they differ from the
+  first token on by upstream's own design (its fp16 prompt attention rounds q and p to fp16 and runs
+  one fp16 mma instead of hi + lo parts, c8f54503).
+- The NVFP4 Flash-Next pack runs end to end (prompt/stop/grammar tests pass, vision sidecar
+  included); the other Flash-Next formats (IQ1_S to Q8_0, the K-quants, Q2_0) pass their kernel
+  parity tests (`iq_*`, `dec_moe_parity_kq`, `prefill_mmq_*`, `native_expert_parity_*`). 27B-class
+  and Hy4 packs are kernel-verified on 8.9; end-to-end runs depend on having the pack.
+
+## 2026-11-29: upstream `8ae27925` (Qwen3.8-35B-A3B, the 32-value-head GDN, the drafter's graph steps)
+
+The 28-commit wave adds one architecture, `qwen35moe`, hosted by the dense stack beside `qwen35`: 40 layers, hidden
+2,048, **32** GDN value heads, a routed-expert FFN (256 experts a layer, top-8, one gated shared expert) and its own MTP
+drafter. Two of those numbers land in shared kernel files, so the wave is not model-gated end to end:
+
+- **The GDN kernels take the value-head count as a template parameter** (`HV` 48 or 32): `gdn_prompt.cu`'s gates, conv,
+  prep and recurrence, `gdn_window.cu`'s decode gates (plus `NJ = 8` for hidden 2,048, and 2,048 accepted by
+  `dec_gdn_rec_supported`), and `gdn_gating_proj` in `dense_ops.cu`. The fork's cluster-free flat form there
+  (`gdn_gating_proj_flat_kernel`) is templated on the same `GP_HV` and dispatched 32/48 exactly as the cluster form is;
+  each instantiation runs upstream's arithmetic, so every gate is the bit it was on 12.0 and the 48-head path qwen4exp
+  decodes through is unchanged (the gate below is byte-identical).
+- **The routed experts' INT8 path is arch-neutral and runs unchanged**: `src/kernels/cuda/moe_ffn.cu` decodes each E2M1
+  code to twice its value in INT8 through two byte permutes and multiplies with `__dp4a`; `moe_ffn_parity` passes on the
+  4080 (bit-exact against the CPU for the same INT8 rounding, and window-width invariant bitwise).
+- **The prompt path's grouped FP4 product is Blackwell's alone** (`prefill::fp4`; `prefill_fp4` is built for `120a-real`).
+  `moe_apply` now asks `fp4_tensor_cores()` (declared in `dense/internal.hpp`, cached per device in `dense/model.cpp`)
+  before it takes that branch; below 12.0 the same pairs run through the INT8 kernels the decode windows use, so on Ada
+  a prompt chunk and a decode window give the same bits. The four FP4 scratch buffers (the SwiGLU rows and both
+  activation plane sets, about a third of the layer's tile) are not allocated there either.
+- **What that costs, and what it does not reach:** the pack is ~21.1 GiB with the experts resident, the model refuses `peer` and
+  `split` by design, and `decode_planes` keeps a second, `Q8_0`-as-planes copy of the dense matrices for the decode windows, so a
+  16 GiB Ada card cannot hold it - `plan_experts` stops the load with the out-of-device-memory line before any kernel runs. The
+  rest of the wave is arch-neutral and in the build: the MTP drafter's CUDA-graph steps (`mtp_step`, captured on their first run),
+  its reduced 65,536-row draft vocabulary (a proposal the full head verifies), and the Windows job object that takes the engine
+  and the Python server with a killed launcher (verified here by force-killing the launcher: no `basalt.exe`, no `:8090`
+  listener, 0 MiB on the card).
+
+Verification of this merge (warm tree, six-model sm_89 build, 306 targets): 0 `FAILED:` lines; CPU 123/123; the touched
+kernels' GPU set 19/19 at `-j1` (`moe_ffn_parity`, `q8_wide_window_test`, the `gdn_*` parities, `dense_ops_parity`,
+`window_gemm_parity`, `q8_gemm_test`, three models' kernel parities; `qwen35_moe_parity_test` skips without a pack); the
+gate against the frozen `gate_rtx40_v010/rows.tsv`: rows 3060 identical 3060 (100.00%), max |dNLL| 0.000000, `cmp`
+silent; serve 1577 passed / 45 skipped / 1820 subtests, tools 106 / 19, converter 229 OK, migrations 15 OK.
+
+For a conversion on Ada, `tools/convert/fp4q_cuda.cu` is arch-neutral but its build line is `-arch=sm_120`: on 8.9 build
+the dll with `-arch=sm_89` (any capability works; only its `__constant__` load has to find an image) or leave it absent,
+where `fp4q_cuda.py` falls back to the numpy reference - slower, the same bytes.
+
+## 2026-11-28: upstream `e284ecf9` (Gemma 4, the expert tile, the stream grids)
+
+Two Blackwell-only expert paths landed in files this build compiles, plus a pack-compatibility gap the suites do not see:
+
+- `src/kernels/cuda/expert_tile.cuh` (Inkling 2's routed experts on tensor cores): NVFP4 codes convert with
+  `cvt.rn.f16x2.e2m1x2` (arch-specific Blackwell only) and both kernels were guarded `__CUDA_ARCH__ >= 900`, a
+  `__trap()` below. `e2m1x8_f16x2` decodes below 10.0 by a byte permute of the eight magnitudes' f16 patterns with the
+  sign OR'd in -- every E2M1 value is exact in f16, so the bits are the instruction's (the decode `narrow_bf16.cuh` and
+  `nvfp4_grouped_mma.cuh` already carry) -- and the guards drop to `>= 800` (`mma.sync.m16n8k16` is sm_80; no bulk
+  copies, mbarriers or clusters in the file). `inkling2_experts` takes the fork's `BASALT_CUDA_ARCHS_A` list
+  (`89-real`) instead of `BASALT_CUDA_ARCH_A` (`120a-real`, no 8.9 counterpart).
+- `src/kernels/cuda/nvfp4_grouped_mma.cuh`: `expert_stream_stage` stages a group's weights in bulk copies and mbarriers
+  and ends in `__trap()` below 9.0, while `native_expert_grouped` selected it on geometry alone. `stream_ok()` gates the
+  four call sites, so 8.9 takes the per-tile kernels (same arithmetic, per the block's comment).
+- `inkling2`: the tile kernels take only gate/up/down all NVFP4 or all MXFP8, and this fork's packs carry a Q8_0 last
+  expert layer, which threw at layer 23 on every architecture. `expert_tile_layout()` plus the restored
+  `moe_finish_kernel`/`moe_finish` keep the grouped MMQ path for such a layer.
+
+Proved on one Ada card: 118 CPU / 172 GPU tests, the qwen4exp ppl/KL gate byte-identical to the 0.5.7-rtx40.0.3
+baseline (3060/3060 rows, max |dNLL| 0.000000), `serve/tests` 1570 OK (45 skipped), and Inkling 2 (the DQ8 pack)
+answering through serve.
+
+## 2026-11-28: Gemma 4's prompt experts on 8.9 (the grouped native kernels)
+
+`e284ecf9` compiles `gemma4` into this build, but it could not run a prompt: `src/models/gemma4/prompt.cpp` reads its
+NVFP4 experts through `prefill::fp4` (`src/prefill/moe_fp4.cu`), which `CMakeLists.txt` builds for `120a-real` alone.
+The first chunk died on `prefill fp4: plan blocks: no kernel image is available for execution on the device` and then
+read through the failed launch (access violation). This is not a kernel to port to 8.9: the FP4 block-scaled MMA has
+no 8.9 form, and the file is written around it.
+
+- The prompt's NVFP4 experts now take the route the model's own decode path takes: below compute capability 12.0
+  (`fp4_tensor_cores()`, the probe `inkling2/prompt.cpp` uses for its FP4 prompt products) the chunk's activations go
+  to q8_1 (`quantize_q8_1_rows`) and its (row, slot) pairs, one block of `kMmqPairs` = 2048 at a time (`moe_plan`
+  takes `kPlanMaxPairs` = 4096), through `native_expert_grouped`. `L.gelu = true` on every branch: Gemma 4's experts'
+  gated activation is GELU (tanh form), not SiLU, and the layout's flag covers the tile and the grouped kernels alike.
+  On 12.0+ the fp4 product runs as before.
+- Prompt and decode now read a pack's experts with the same kernels and the same scale tails, so the two agree by
+  construction. `PromptPath` gains the buffers (`xq_`, the plan's `ex_ptr_`/`ex_start_`/`ex_ng_`/`ex_dst_`/`ex_tok_`,
+  `ex_scr_`): ~25 MB of the chunk, which costs the VRAM tier two homes (108 of 128 experts per layer beside the prompt
+  workspaces, 110 without).
+- `gemma4_kernels_parity` already covers this arithmetic at this geometry (`native_expert_parity_gemma4`, the GELU
+  NVFP4 and MXFP8 experts against a double reference); the release gate for a Blackwell build is unchanged.
+
+Proved on one Ada card with a 26B A4B NVFP4 pack of the official format (17.16 GiB, 30 layers x 128 experts): loads
+16.0 GiB (12.8 on the card, 3.2 in RAM) in 3.5 s, answers a 23-token prompt in 422 ms (53 tokens at 180 tok/s,
+`stop`), reads a 2,775-token prompt at 1,968 tok/s across two chunks, and the gemma4 and native_expert tests (22) pass
+at 8.9.
+
+### What the stress runs showed (the same pack, 262,144 context, kv fp8)
+
+- **Long context reads at 2,200 down to 1,430 tok/s**: 8,316 tokens 2,200, 33,666 2,150, 68,386 1,979, 137,826 1,708,
+  214,231 1,476. Decode falls 108 -> 62 tok/s along that ladder (KV growth). A prompt of 263,826 tokens against
+  262,144 is refused cleanly ("requests are never truncated") and the engine stays loaded — nothing is cut.
+- **Retrieval works at 89K with thinking on** (the code placed in the first line is answered correctly); at 214K the
+  same model reasons for 304 tokens and then ends the turn with no content, deterministically.
+- **30-request soak** (short / 2.8K / 21.7K prompts at temperature 0.5): no error, no restart, no slowdown; 23 of 30
+  answered, the other 7 closed a thought channel and stopped with an empty reply. Repeat runs of one such prompt gave
+  the empty reply 4 of 4 times, so that is the fine-tune's behaviour, not sampling noise.
+- **Greedy output repeats within a warm expert tier** (4 of 4 identical at 14,590 and at 6,050 tokens with the prompt
+  cache off), but the **first request after load can differ**: the tier is cold, and a different home for an expert
+  changes the last bits. Greedy equivalence across a cold start is not a property of a RAM-spilling pack.
+- **Prefix reuse is exact**: the same 14,590-token prompt reuses 14,589 tokens (`1 read`, 208 tok/s) and returns the
+  same bytes. A repeated request that *looks* different is the conversation checkpoint doing its job — the prompt
+  grows by the previous answer (14,651 = 14,589 reused + 62 read), so it is not the same request.
+- **Tools, JSON and reading**: a function call comes back as `tool_calls` with `{"city": "Muscat"}`, a JSON request
+  parses, and an invoice image is read exactly (three line items and the total, no invented numbers).
+- **KV at 32K**: fp8 leaves 12.6 GiB of weights+experts on the card and 3.4 GiB in RAM, fp16 12.1 / 3.9; prefill is
+  unchanged (2,280 tok/s at 8K, 2,193 at 20K) and decode is within ~10% either way.
+
+### Long context: capacity is not quality (measured, not attributed)
+
+Up to ~24,000 tokens the prompt path is solid: reads at 2,200 -> 1,430 tok/s, correct answers, tools, JSON and images
+all behave. Past ~30,000 tokens the model becomes erratic on **both** the official
+`Gemma-4-26B-A4B-it-NVFP4-F8.basalt` (SHA-256 verified) and a fine-tuned 26B A4B pack of the same geometry: a trailing
+instruction is ignored (the model describes the document instead), an answer turns into an empty turn, or the first
+token is EOS. On 43,904 tokens of real Wikipedia
+prose — many distinct articles, not repeated filler — every variant returned exactly one token.
+
+Ruled out by direct A/B on that document: the KV format (fp8 and fp16 identical), drafting (`"spec": 0` identical),
+the thinking mode (both end empty), a clean length threshold ("Reply OK" answered at 13,957 / 20,875 / 24,426 / 27,705
+/ 29,421 / 32,933 / 36,403 tokens and failed at 26,088 and 43,904), and degenerate input (the failures reproduce on
+clean prose; at 8,759 tokens an instruction placed first is answered while the same instruction placed last is not).
+Upstream's quality suite runs at `--quality-max-context 5120`, so long context is unvalidated upstream; this fork's
+8.9 code is not implicated beyond the shared attention path, and the cause is not attributed here. Treat >24K as
+capacity, not quality, until a reference comparison exists.
+
+## 2026-11-28: upstream 0.6.0 (`a391a3d7`)
+
+0.6.0 was tagged while the Gemma 4 port was being proved; this merges it on top of the port (15 commits, 43 files,
+`f98fc123`).
+
+- **No conflict and no port change.** `src/models/gemma4` is untouched by the wave, so are `src/prefill/moe_fp4.cu`
+  and `expert_tile.cuh`, and the one kernel file it does touch (`src/kernels/cuda/gqa_attn.cu`, the `min_pos` floor
+  for windowed attention) carries no architecture-specific code.
+- **What it brings:** the 0.6.0 release records (Gemma 4 and ERNIE-5.5-Flash, Inkling 2 at 64 requests, the quality
+  suite, DGX Spark and Arm64), the ERNIE tool-form grammar fix, Inkling 2 pack-validation hardening (our packs pass
+  it), the GQA `min_pos` floor, and the Flash-Next peer prompt-stage cut.
+- **Verified on one Ada card:** `BUILD OK` for both configurations (the default model set and the same set plus
+  `gemma4`), **CPU 119/119 and GPU 172/172** out of 290 registered (+10 from the wave), the qwen4exp ppl/KL gate
+  **byte-identical** to the 0.5.7-rtx40.0.3 baseline (3,060 rows, sha256 `28af54d5...`), the gemma4 and native_expert
+  tests 22/22, and all four packs answering through `serve` — the official Gemma 4 26B A4B, a fine-tuned 26B A4B of the
+  same format, Inkling 2 Mini Original, Swift Qwen3.8-Flash-Next IQ3_S.
+- **The 8.9 expectation, in upstream's own numbers now:** 0.6.0 measures the 26B A4B on a 5060 Ti at 144/218/128 tok/s
+  decode and 6,061 tok/s prompt at 16K with 24/128 experts in RAM. On Ada the decode band matches (180 tok/s at 8K
+  context here) but prefill is about a third of it: below 12.0 the prompt experts run the grouped native kernels
+  instead of the FP4 tensor cores.
+
+## Gemma 4 behind an agent-style prompt
+
+A report of "answers in English about another topic, or empty" reproduced as a prompt-size effect, not an engine
+fault. Same pack, same server config, same GPU; one-word questions behind different system prompts:
+
+| prompt | thinking | result |
+|:--|:--|:--|
+| 1,120 tokens, "coding agent" text + six tool schemas | off (`none`) | the plan itself as the answer ("Role: ...", a JSON status block), `finish=length` |
+| the same | medium | thought split correctly; English content empty (`"\n"`), Arabic answered (`مسقط`) |
+| 429 tokens, short persona + the same six tools | medium | correct in both languages |
+| 200 tokens, no tools | off or medium | correct |
+
+The model thinks 1,400 to 2,900 characters for a one-word question once the prompt is large, and at 1,120 tokens it
+often ends the turn after thinking (content `"\n"`) or echoes the question. Both packs do this: the fine-tune echoes
+on English and runs into `max_tokens` on Arabic, the official pack returns empty content on English.
+
+The mechanism behind the English answers: with thinking off, the template closes an empty thought channel
+(`<|turn>model\n<|channel>thought\n<channel|>`), and the model then writes its plan as ordinary content. Raising
+`max_tokens` does not help (900 was still empty); capping the thought budget does not either.
+
+Operating envelope measured here: keep the system prompt plus tools under roughly 500 tokens, thinking on, and the
+packs answer correctly in Arabic and English. A client that always sends a multi-thousand-token agent prompt
+(skills list, memory, tool schemas) sits outside it, which is why the same packs look broken there.
+
+Server note: an engine instance left running on the port (`basalt.exe --serve --model ...`) blocks the config-driven
+server with "port in use", and then the client talks to that instance instead. Check the listener before blaming a
+config.
+
+### Which config a client actually reaches
+
+Three files, two ports, two packs, and names that do not match their contents - the reason the same model behaved
+differently depending on how it was started:
+
+| launcher / client | config | port | pack | context |
+|:--|:--|--:|:--|--:|
+| Hermes provider `basalt` | `gemma4_official.json` | 8090 | official NVFP4-F8 | 262,144 |
+| `run_basalt_gemma4.bat` | `gemma4_heretic.json` (name is historical) | 8092 | official NVFP4-F8 | 65,536 |
+| `run_basalt_gemma4_long.bat` | `gemma4_long.json` | 8092 | fine-tune | 262,144 |
+
+The launchers now read the port from the config instead of assuming 8092, stop a stale Basalt listener on that port,
+refuse to kill anything else, keep the API key off the screen, log to `logs\`, and `build_gemma4.bat` forwards to
+`build_tests.bat` so one build tree feeds `bin\`.
+
+Cold-server measurements on the 8090 config (the Hermes path), same pack, thinking `medium`:
+
+| request | result |
+|:--|:--|
+| agent-style system prompt (757 tokens), no tools | `I am ready. State your request.` |
+| the same plus six tool schemas (1,118 tokens) | `مسقط` |
+| short persona (40 tokens) | `مسقط` |
+
+So the pack answers correctly on that endpoint when tools are present, and drifts into "describe the prompt" when a
+large agent prompt arrives without them. Nothing the docs require is missing: thinking on, `--vision dynamic`,
+`--kv fp8`, and `data/profiles/gemma4-30x128.prof` is present and placed by the engine.
+
+### Both Gemma 4 launchers, verified (2026-11-29)
+
+`run_basalt_gemma4_long.bat`: detected the daily instance on 8090, stopped it, loaded the fine-tune at 262,144
+context - `placed cuda0 10.4GiB / ram 5.6GiB`, `ram-experts=4.5GB`, ready in the log; Arabic answers correct
+(`مسقط.`, and a proper sentence about the sea), decode 220 to 265 tok/s at short context.
+
+`run_basalt_gemma4.bat`: took the port back from the long instance and loaded the official pack at 65,536 -
+`placed cuda0 12.3GiB / ram 3.7GiB`. Switching either way is one double-click and needs no manual cleanup.
+
+Retrieval, same prompt on both packs (a code planted in 20,000 characters of prose, question after the text):
+
+| Placement | Result |
+|:--|:--|
+| needle at the end, 4,200-token prompt | `4827` (correct) |
+| needle at the start, the same prompt | `48` (cut short) |
+| needle mid-document, 4,200 tokens | "no code mentioned" |
+| needle mid-document, only 485 tokens | rambled instead of answering |
+| needle alone | `4827` |
+
+So the answer is reliable when the fact sits at the end of the prompt and unreliable in the middle even at short
+context - a lost-in-the-middle effect of this model, identical on the official pack, so not the port, the config or
+the fine-tune. Put the question after the text (as the API does) and keep the material the answer needs near it.
+
+### The repetition loop, and what does not fix the drift
+
+One logged request: prompt 15,104 tokens, **output 28,576** tokens, 155 s at 184 tok/s - the client's guard cut it.
+The server's own line showed `tg=25757/50424`: `fit-max-tokens: true` had raised the request's cap to the whole room
+left in the context, so a loop ran until the client gave up. `fit-max-tokens` is now off in all three configs (a loop
+is bounded by the client's own `max_tokens`), with `repetition-penalty 1.05`, `penalty-last-n 256` and
+`thinking-loop-tokens 192` (the last one only guards the thought, not the answer).
+
+What does not fix the drift, measured on the same agent-shaped prompt (753 tokens + six tool schemas):
+
+| Variant | Result |
+|:--|:--|
+| baseline (`medium`, fp8 KV) | Arabic one-word answer right, other prompts drift into English planning text |
+| `fit-max-tokens` off + repetition penalty | length bounded (~450 tokens), drift unchanged |
+| `--kv fp16` | worse: looped on a one-word Arabic question (7.9% trigram repetition) |
+| `--short-read 16384` | refused: the server's option list has no such model key |
+
+Root shape of the failure: the model writes its own analysis as `content` ("The user wants me to respond to the
+prompt ..."), then repeats. It is the pack's behaviour at these prompt sizes, not KV precision, not the sampler, and
+not the launcher; a 40-token persona answers correctly on the same server.
+
+### Ports settled (2026-11-29)
+
+One port, no proxy: **8093** serves whichever pack the launcher started, and 8090 is no longer used by this fork's
+Gemma 4 scripts.
+
+| Launch | Pack | Model id on 8093 | Context |
+|:--|:--|:--|--:|
+| `run_basalt_gemma4.bat` | official NVFP4-F8 | `Gemma 4` | 65,536 |
+| `run_basalt_gemma4_long.bat` | fine-tune | `Gemma 4 26B A4B heretic` | 262,144 |
+
+Each launcher reads the port from its config, stops the other pack's server holding it, and serves the same OpenAI and
+Anthropic endpoints as any other model. Verified: 8093 answered Arabic on both packs (`مسقط`), 0 listeners on 8090,
+12.3 GiB card / 3.7 GiB RAM (65K) and 10.4 / 5.6 (262K). The prompt-trimming shim was removed - it was a workaround,
+not the setup.
+
+### "max tokens reached while thinking, no answer"
+
+That warning means the thought consumed the request's whole output budget, so nothing was left for the answer. Fixed
+with `reasoning-budget-tokens: 384` and `answer-room: auto` in all three configs: the thought is now closed at the
+budget and the answer gets the room. Verified: a 300-token request that used to return an empty reply now returns
+content, and thinking stays around 1.1-1.4K characters instead of running to the cap.
+
+What it does not change: on the large agent prompt the model still writes its own analysis as the answer (measured
+again with the budget in place) - that is the pack's behaviour, not the budget. Small/medium prompts answer correctly
+on the same server (`مسقط`).
+
+### One pack only (2026-11-29)
+
+The launchers now load only `Gemma-4-26B-A4B-heretic.basalt`: `gemma4_heretic.json` at 65,536 (`run_basalt_gemma4.bat`)
+and `gemma4_long.json` at 262,144 (`run_basalt_gemma4_long.bat`), both on 8093. The official pack's configs
+(`gemma4_official*.json`), the A/B and bench configs that named it, and the shim were removed; nothing under the repo
+references `Gemma-4-26B-A4B-it-NVFP4-F8.basalt` any more. The Hermes provider `basalt-gemma4` now names
+`Gemma 4 26B A4B heretic`. Verified on 8093: ctx 65,536 loaded, 12.3 GiB card / 3.7 GiB RAM, `مسقط` and a proper
+Arabic sentence.
+
+### Why "prompt + max_new exceeds the context" happened, and the two fixes
+
+Hermes asks for `max_tokens ≈ context − 393`. With the 65K config that means `18,068 + 65,143 > 65,536`: the engine
+refuses (it never truncates). Raising the context cannot help - the client's ask scales with it.
+
+- **Engine side:** the server's `fit-max-tokens` clamp runs before the engine tokenizes the prompt, so it clamps against
+  an estimate (a logged case used 377 tokens: `262,144 − 8 − 377 = 261,759`, which the engine then rejected against a
+  real 15,590-token prompt). `serve/prompt.py`'s `settle()` would do it right from the engine's count; the text-prompt
+  (GENT) path never reaches it. `engine.fit-max-tokens: true` is set anyway.
+- **Client side (the fix that works):** `agent.max_tokens: 2048` in `%LOCALAPPDATA%\hermes\config.yaml`, so Hermes stops
+  asking for the whole context. With it, an 18K-token prompt is accepted instead of refused.
+
+Both Gemma 4 configs are 262,144 (256K) as requested, heretic pack only, on 8093.
+
+Residual, and it is the model: with an 18K-token prompt the accepted request returns `content: "\n"` - the thought takes
+its whole budget and nothing is left to say. Short and medium prompts answer correctly on the same server.
+
+### answer-room, and what an 18K prompt actually returns
+
+`answer-room: 512` (instead of `auto`) fixed the empty reply: the same 18K-token request now returns 554 tokens of
+content instead of `"\n"`. But the content is off-topic - it describes the filler text ("The three main points/features
+described are: ... Senjo no Valkyria 3 ...") and never answers the trailing question. So at ~18K tokens this pack
+attends to the bulk and ignores the question; at short and medium prompts the same server answers correctly.
+
+Consolidated state: 256K context, heretic pack only, port 8093, `medium` thinking, thinking cap 384, answer room 512,
+repetition penalty 1.05, `engine.fit-max-tokens: true`; Hermes `agent.max_tokens: 2048` so its ask no longer exceeds the
+context. Requests are accepted now, and a failure at Hermes-sized prompts shows up as off-topic text rather than a 400
+or an empty turn.
+
+### The real fix for "max_new exceeds the context": model.context_length in Hermes
+
+Hermes derives the request's `max_tokens` from the window it believes the model has. Left unset, it takes the
+server's `meta.n_ctx` and asks for `n_ctx - 393`, which no prompt above ~400 tokens can fit - that is every one of the
+400s, at 65K and at 262K alike (`max_new 65,151` / `261,759` / `262,133` in the logs).
+
+    hermes config set model.context_length 32768
+
+Hermes then asks for 32,375 output tokens, which fits inside the engine's real 262,144 window with room to spare, and
+it also compresses its context at 32K - about where this pack stops being reliable anyway.
+
+Two things that do NOT work, recorded so they are not retried:
+- `agent.max_tokens` is not a recognized Hermes key (`hermes config get` says so); it does not change the request.
+- The server's `fit-max-tokens` clamps against a pre-tokenization estimate (a 70,000-character prompt counted as 770
+  tokens by the Python path), so the engine still refuses after the real count. The GENT line carries `clip=1` and the
+  engine ignores it.
+
+Also: edit Hermes config only through `hermes config set/unset` - hand edits can corrupt the live gateway.
+
+### The clamp, fixed (after the 38-commit merge)
+
+`serve/service.py:_fit()` settled the answer cap from `len(ids)`, which is characters/4 until the engine counts the
+prompt - 17,527 for a prompt the engine then counted at 18,068. The ~540-token undershoot was enough for the engine to
+refuse `prompt + max_new`, and that is every 400 in the Hermes logs. With `fit-max-tokens` on, the estimate now gets a
+12.5% margin (at least 256 tokens) before the room is taken.
+
+Verified live on the merged build: the failing shape (18K-token prompt, `max_tokens = 261,751`) is accepted -
+`prompt_n=15205 out=409 finish=stop`, content returned instead of
+`engine reported prompt (18068) + max_new (261751) exceeds the context`.
+
+Merge of upstream `76c3722c` (38 commits): CPU 123/123, GPU 174/174 (at `-j1`; `-j2` fails `inkling2_kernels_parity`
+on a 16 GB card from VRAM contention, and it passes alone), quality gate byte-identical to the published baseline
+(`28af54d5...`), serve tests 485 passed with one order-dependent image-source test that passes in isolation.
+
+`build_tests.bat` also learned to fail: with `-k 0`, ninja stopped on `LNK1104: cannot open bin\basalt.exe` (the file
+was held by the running server) and the script still printed BUILD OK, leaving a 22:51 binary in place. A `FAILED:` line
+in the log is now a build failure.
+
+### After the merge, the thinking budget made replies drift
+
+Flagged while verifying the merge: the same short questions that answered cleanly before started returning echo and
+planning text. A/B on the merged build: with `reasoning-budget-tokens: 384` the capital question returns
+`ما عاصمة سلطنة عمان؟ … (What is the capital`; with the budget at 0 it returns `مسقط`. Upstream's #631 rewrote the
+thinking-budget wrap-up (the two-pass continuation), and this pack's reply after the cut lands in content as its plan.
+
+Both configs now run `reasoning-budget-tokens: 0` with `answer-room: 512`, so the answer still reserves room without
+the wrap-up pass. Residual: prompts like "write one sentence about the sea" can still come back as a plan - model, not
+the budget.
+
+### The real cause of the "planning text" answers: a channel-less thought
+
+Full inspection of a reply: the model writes its plan as ordinary text, then emits `<channel|>`, then the answer -
+it never opens `<|channel>thought`, so the parser's only reasoning trigger never fired and the plan was published as
+the answer (the answer sat after the marker, invisible if the client showed the whole content).
+
+`serve/models/gemma4.py:Gemma4Parser._content` now treats a `<channel|>` that appears without an opening `<|channel>`
+as the end of that plan: everything before it is `reasoning_content`, everything after is the answer. Verified live on
+8093: content `'مسقط'` (4 chars) with 283 characters of reasoning, where before the whole plan was content.
+
+The boundary this exposed: the model needs roughly 600 tokens to get from its plan to the marker. At `max_tokens` 200,
+300 or 400 it stops inside the plan (finish `stop`, no marker), and then the plan really is the answer - no parser can
+tell it apart. Clients must give it room (Hermes asks 32,375 once `model.context_length` is 32768, so it does).
