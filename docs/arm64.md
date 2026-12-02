@@ -1,5 +1,9 @@
 # Arm64 and the integrated Blackwell GPU
 
+> **On this fork**: the Arm64 CPU line stays (NEON kernels, CUDA 13), but the capability is sm_89 - a discrete Ada
+> card - because Blackwell GPUs (12.0/12.1, the DGX Spark's GB10 and the N1X included) are served by upstream. The
+> 12.1 texts below are upstream's; a fork build on Arm64 passes `-DCMAKE_CUDA_ARCHITECTURES=89` (the default).
+
 Basalt builds for Arm64 with an integrated Blackwell GPU of compute capability 12.1: on Linux, the GB10 of the DGX Spark and the
 machines built on it; on Windows on Arm, the N1X of the RTX Spark laptops. A build is for one CPU architecture and one compute
 capability. x86-64 with 12.0 is the default and is described in [platforms](platforms.md).
