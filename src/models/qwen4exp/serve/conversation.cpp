@@ -1,5 +1,6 @@
 // src/models/qwen4exp/serve/conversation.cpp - conversation operations for the persistent engine.
 #include "basalt/models/qwen4exp/shared_names.hpp"
+#include "basalt/build_archs.hpp"
 #include "basalt/protocol.hpp"
 #include "qfn_state.hpp"
 #include "basalt/models/qwen4exp/decode/kv_arena.hpp"
@@ -553,7 +554,9 @@ int QfnRuntime::init_conversations() {
         std::vector<int32_t> nxt((size_t) T);
         for (int64_t t = 0; t < T; ++t) nxt[(size_t) t] = (int32_t) cur[(size_t) (p0 + t + 1)];
         // batched through the prompt path when it can (one GPU: a layer split's drafter is on the last stage)
-        const bool batched = mtp_on && !multi_gpu && sp.draft_kv(mtp, R_rows, nxt.data(), T, p0, e);
+        // Ada fork: this wave's batched draft_kv stalls the first verify window on sm_89 (v0.2.1 did not);
+        // on an Ada build route the drafter's prompt through its host prefill instead - the same appends.
+        const bool batched = mtp_on && !multi_gpu && basalt::build_has_arch(12, 0) && sp.draft_kv(mtp, R_rows, nxt.data(), T, p0, e);
         if (!e.empty() || (mtp_on && !batched && !mtp.prefill(R_rows, nxt.data(), T, p0, e))) return false;
         // progress for the server window: PP <position reached> <prompt tokens> <ms> <fresh tokens/s>
         const int64_t done = p0 + T;
