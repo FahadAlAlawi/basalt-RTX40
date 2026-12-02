@@ -573,6 +573,12 @@ if(BUILD_TESTING)
   target_include_directories(glm5next_kernel_bench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
   target_link_libraries(glm5next_kernel_bench PRIVATE model_glm5next ${_gpu_runtime_target})
   basalt_gpu_test(NAME glm5next_kernel_bench COMMAND glm5next_kernel_bench)
+  # Ada fork: these oracle programs run only on sm_120 hardware and exit 77 (the project's skip code) without such
+  # a card; without the property ctest counts their skip as a failure (upstream CI is Blackwell-only and
+  # never reaches it). The model's functional GPU tests above run here and pass.
+  set_tests_properties(kda_parity kda_front_parity kda_norm_parity kpool_parity idx_score_parity idx_select_parity
+                       mla_sparse_parity cell_expand_parity head_transpose_parity expert_sum_parity glm5next_kernel_bench
+                       PROPERTIES SKIP_RETURN_CODE 77)
   # the pack reader against a tiny generated pack - geometry, tensors and experts layout (no GPU)
   add_executable(glm5next_pack_test tests/models/glm5next/pack_test.cpp)
   target_include_directories(glm5next_pack_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
@@ -863,7 +869,9 @@ add_library(kernels STATIC src/kernels/cuda/quantize_act.cu
                         src/ngram/ple_reader.cpp)
 # the dense stack's decode-window experts on tensor cores (the E2M1 codes convert with sm_120a instructions)
 add_library(kernels_tile STATIC src/kernels/cuda/moe_tile.cu)
-set_target_properties(kernels_tile PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A})
+# Ada fork: the singular BASALT_CUDA_ARCH_A pins 120a even in an 89-only build (target_arch.cmake keeps 120 as the
+# reference capability then); the plural list is 89-real for an Ada build and carries both for a 120;89 one.
+set_target_properties(kernels_tile PROPERTIES CUDA_ARCHITECTURES "${BASALT_CUDA_ARCHS_A}")
 target_include_directories(kernels_tile PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(kernels_tile PUBLIC core ${_gpu_runtime_target})
 target_link_libraries(kernels PUBLIC core artifact kernels_tile)
