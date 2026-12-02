@@ -70,6 +70,12 @@ struct Fp4Ptrs {
     float *gsx, *gsh;
     int32_t *toh, *rel;
 };
+struct Fp4FusedPtrs {
+    uint8_t *a4x, *a4h;
+    float *gsx, *gsh;
+    void* grp;
+    int32_t *tile_off, *blk_off;
+};
 // Where the FP4 path's tables sit in Xq (the layer's token planes) and Hq (a group's H), as moe_bufs sized them.
 
 const MmqPlan& mmq_plan();
@@ -82,18 +88,20 @@ uint64_t gdn_set_bytes(size_t T);
 uint64_t hc_set_bytes(size_t T);
 uint64_t qsa_set_bytes(size_t T, int64_t cap, int64_t max_blocks, int64_t sel_batch, int64_t attn_batch,
                        const basalt::kernels::QsaShapes& s);
-uint64_t moe_set_bytes(size_t T, int64_t n_expert, bool fused);
+uint64_t moe_set_bytes(size_t T, int64_t n_expert, bool fused, bool fp4_fused = false);
 bool fused_layout(size_t T, bool src);
 /// The FP4 block-scaled tensor cores (mma kind::mxf4nvf4, fp4/moe_fp4.cu, built for 12.0a only) exist on compute
 /// capability 12.x.  On another card (Ada, 8.9) an NVFP4 pack's prompt experts take the MMQ path (int8 tiles from the
 /// pack's NVFP4 blocks, mmq_nvfp4.cu) for every chunk size, and the buffers are sized for it.  True only when every
 /// card the engine uses is 12.x, so a mixed set (a Blackwell main card, an Ada tier card) takes MMQ on all of them.
 bool fp4_tensor_cores();
+bool fp4_fused_layout(size_t T, bool src);
 bool fp4_pack();
-size_t fp4_x_bytes(size_t rows, int64_t ne);
+size_t fp4_x_bytes(size_t tokens, int64_t ne);
 size_t fp4_h_bytes(size_t rows);
 bool fp4_every_layer();
 size_t group_rows_cap(size_t T);
 Fp4Ptrs fp4_ptrs(void* xq, void* hq, int64_t T, int64_t n_expert);
+Fp4FusedPtrs fp4_fused_ptrs(void* xq, void* hq, void* gu, int64_t T, int64_t n_expert);
 
 }  // namespace basalt::prefill::detail
