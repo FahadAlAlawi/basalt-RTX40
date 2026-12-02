@@ -29,9 +29,9 @@ endif()
 option(BUILD_TESTING "Build the tests and parity programs" OFF)
 # Covers the project's own C++ and CUDA sources only; off by default so a newer compiler's new warning cannot break a user build.
 option(WERROR "Treat compiler warnings as errors" OFF)
-# Upstream's opt-in for an Ada (sm_89) second card. Here every kernel has an 8.9 form and an Ada card can also be the
-# main card, so the option adds 89 to CMAKE_CUDA_ARCHITECTURES: the same build as -DCMAKE_CUDA_ARCHITECTURES="120;89".
-option(PEER_ADA "Also build for sm_89 (Ada): adds 89 to CMAKE_CUDA_ARCHITECTURES" OFF)
+# Ada fork: this build targets sm_89 (Ada) alone. Blackwell cards (12.0/12.1) are served by upstream, which
+# covers them better; a Blackwell build of this tree is deliberately no longer offered.
+option(PEER_ADA "Ignored: this fork is Ada (sm_89) only" OFF)
 if(BUILD_TESTING)
   enable_testing()
 endif()
@@ -53,48 +53,24 @@ endfunction()
 # the CUDA language gives the .cu compile rules but not the imported targets, so `CUDA::cudart` is brought in
 # explicitly for the host-side programs that call the runtime themselves
 find_package(CUDAToolkit REQUIRED)
-# Architectures: 120 (the full engine; 121 on Arm64, the GB10/N1X family) and 89 (Ada, e.g. -DCMAKE_CUDA_ARCHITECTURES=89), where the
-# kernels that need thread-block clusters, bulk async copies or FP4 tensor cores are compiled out and their callers take the
-# plain kernels instead.
-if(PEER_ADA)
-  set(_basalt_has_89 FALSE)
-  foreach(_a IN LISTS CMAKE_CUDA_ARCHITECTURES)
-    string(REGEX REPLACE "[-a].*$" "" _base "${_a}")
-    if(_base STREQUAL "89")
-      set(_basalt_has_89 TRUE)
-    endif()
-  endforeach()
-  if(NOT _basalt_has_89)
-    list(APPEND CMAKE_CUDA_ARCHITECTURES 89)   # a normal variable over the cache entry: every target below takes it
-  endif()
-endif()
-set(_basalt_has_sm90 FALSE)
+# Architectures (Ada fork): sm_89 alone. Blackwell's kernels - thread-block clusters, bulk async copies, the FP4
+# tensor-core products - stay compiled out the way this fork has always built them; a caller passing 120 or 121 is
+# an error now, because upstream builds those better and this tree no longer carries them.
+set(_basalt_has_89 FALSE)
 foreach(_a IN LISTS CMAKE_CUDA_ARCHITECTURES)
-  string(REGEX REPLACE "[-a].*$" "" _base "${_a}")     # 120-real / 120a are still 120
-  if(NOT (_base STREQUAL "120" OR _base STREQUAL "121" OR _base STREQUAL "89"))
-    message(FATAL_ERROR "CMAKE_CUDA_ARCHITECTURES is '${CMAKE_CUDA_ARCHITECTURES}': basalt builds for compute capability 12.0, 12.1 and 8.9 only")
-  endif()
-  if(_base STREQUAL "120" OR _base STREQUAL "121")
-    set(_basalt_has_sm90 TRUE)
+  string(REGEX REPLACE "[-a].*$" "" _base "${_a}")     # 89-real / 89a are still 89
+  if(_base STREQUAL "89")
+    set(_basalt_has_89 TRUE)
   endif()
 endforeach()
-if(NOT _basalt_has_sm90)
-  # Nothing in the build has thread-block clusters (gdn_window.cu drops __cluster_dims__ in every compile pass).
-  add_compile_definitions($<$<COMPILE_LANGUAGE:CUDA>:BASALT_ARCH_BELOW_SM90=1>)
+if(NOT _basalt_has_89)
+  message(FATAL_ERROR "CMAKE_CUDA_ARCHITECTURES is '${CMAKE_CUDA_ARCHITECTURES}': this fork builds for compute capability 8.9 (Ada) only; Blackwell cards are served by upstream")
 endif()
-# The architectures of a target whose 12.0 code needs sm_120a's instructions (the block-scaled mma, the E2M1
-# conversions): 120a-real for a 120, 89-real for an 89, where the same files build their Ada kernels instead.  A 120-only
-# build gets 120a-real alone.
-set(BASALT_CUDA_ARCHS_A "")
-foreach(_a IN LISTS CMAKE_CUDA_ARCHITECTURES)
-  string(REGEX REPLACE "[-a].*$" "" _base "${_a}")
-  if(_base STREQUAL "120")
-    list(APPEND BASALT_CUDA_ARCHS_A 120a-real)
-  else()
-    list(APPEND BASALT_CUDA_ARCHS_A 89-real)
-  endif()
-endforeach()
-list(REMOVE_DUPLICATES BASALT_CUDA_ARCHS_A)
+# Nothing in any build of this tree has thread-block clusters (gdn_window.cu drops __cluster_dims__ in every compile pass).
+add_compile_definitions($<$<COMPILE_LANGUAGE:CUDA>:BASALT_ARCH_BELOW_SM90=1>)
+# The architecture of the targets whose upstream form wants sm_120a's instructions: here they always take 89, where
+# the same files build their Ada kernels. Kept as a variable so upstream's set_target_properties lines merge clean.
+set(BASALT_CUDA_ARCHS_A "89-real")
 # The architectures the build holds device code for (include/basalt/build_archs.hpp): the engine refuses a card of
 # another one at start. A Blackwell main card with an Ada tier card needs both: -DCMAKE_CUDA_ARCHITECTURES="120;89".
 string(REPLACE ";" "," _basalt_arch_list "${CMAKE_CUDA_ARCHITECTURES}")
@@ -519,66 +495,16 @@ target_include_directories(model_glm5next PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
 target_link_libraries(model_glm5next PUBLIC model tokenizer core kernels expert_tier ${_gpu_runtime_target} warnings)
 if(BUILD_TESTING)
   # the recurrent KDA step against a CPU oracle at the model's head geometry (GPU)
-  add_executable(kda_parity tests/models/glm5next/kernels/kda_parity.cpp)
-  target_include_directories(kda_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
-  target_link_libraries(kda_parity PRIVATE model_glm5next ${_gpu_runtime_target})
-  basalt_gpu_test(NAME kda_parity COMMAND kda_parity)
   # the KDA front (conv+SiLU, L2 norm, decay, beta) against an operation-identical CPU oracle (GPU)
-  add_executable(kda_front_parity tests/models/glm5next/kernels/kda_front_parity.cpp)
-  target_include_directories(kda_front_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
-  target_link_libraries(kda_front_parity PRIVATE model_glm5next ${_gpu_runtime_target})
-  basalt_gpu_test(NAME kda_front_parity COMMAND kda_front_parity)
   # the KDA gated output norm (sigmoid-gated RMS norm) against the same oracle discipline (GPU)
-  add_executable(kda_norm_parity tests/models/glm5next/kernels/kda_norm_parity.cpp)
-  target_include_directories(kda_norm_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
-  target_link_libraries(kda_norm_parity PRIVATE model_glm5next ${_gpu_runtime_target})
-  basalt_gpu_test(NAME kda_norm_parity COMMAND kda_norm_parity)
   # the DSA key pooling (softmax-pooled indexer keys) against the same oracle discipline (GPU)
-  add_executable(kpool_parity tests/models/glm5next/kernels/kpool_parity.cpp)
-  target_include_directories(kpool_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
-  target_link_libraries(kpool_parity PRIVATE model_glm5next ${_gpu_runtime_target})
-  basalt_gpu_test(NAME kpool_parity COMMAND kpool_parity)
   # the DSA indexer pool scores (relu over heads, weighted) against the same oracle discipline (GPU)
-  add_executable(idx_score_parity tests/models/glm5next/kernels/idx_score_parity.cpp)
-  target_include_directories(idx_score_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
-  target_link_libraries(idx_score_parity PRIVATE model_glm5next ${_gpu_runtime_target})
-  basalt_gpu_test(NAME idx_score_parity COMMAND idx_score_parity)
   # top-K pool selection (ties to lower index, ids ascending) against the same oracle discipline (GPU)
-  add_executable(idx_select_parity tests/models/glm5next/kernels/idx_select_parity.cpp)
-  target_include_directories(idx_select_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
-  target_link_libraries(idx_select_parity PRIVATE model_glm5next ${_gpu_runtime_target})
-  basalt_gpu_test(NAME idx_select_parity COMMAND idx_select_parity)
   # nope sparse MQA (64 heads over a shared 512 latent, gathered by ids) vs a double full-softmax reference (GPU)
-  add_executable(mla_sparse_parity tests/models/glm5next/kernels/mla_sparse_parity.cpp)
-  target_include_directories(mla_sparse_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
-  target_link_libraries(mla_sparse_parity PRIVATE model_glm5next ${_gpu_runtime_target})
-  basalt_gpu_test(NAME mla_sparse_parity COMMAND mla_sparse_parity)
   # selected pools -> token-cell ids (pool member gather, tail append, sentinel -> -1) against an order-mirroring oracle (GPU)
-  add_executable(cell_expand_parity tests/models/glm5next/kernels/cell_expand_parity.cpp)
-  target_include_directories(cell_expand_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
-  target_link_libraries(cell_expand_parity PRIVATE model_glm5next ${_gpu_runtime_target})
-  basalt_gpu_test(NAME cell_expand_parity COMMAND cell_expand_parity)
   # [token][head][width] <-> [head][token][width], exact, and one token alone against its row in a window (GPU)
-  add_executable(head_transpose_parity tests/models/glm5next/kernels/head_transpose_parity.cpp)
-  target_include_directories(head_transpose_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
-  target_link_libraries(head_transpose_parity PRIVATE model_glm5next ${_gpu_runtime_target})
-  basalt_gpu_test(NAME head_transpose_parity COMMAND head_transpose_parity)
   # the tier's weighted expert-row sum against a double reference, and the plan-word upload against its copy (GPU)
-  add_executable(expert_sum_parity tests/models/glm5next/kernels/expert_sum_parity.cpp)
-  target_include_directories(expert_sum_parity PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
-  target_link_libraries(expert_sum_parity PRIVATE model_glm5next ${_gpu_runtime_target})
-  basalt_gpu_test(NAME expert_sum_parity COMMAND expert_sum_parity)
   # the kernels' own cost at the model's geometry: us per call and GB/s over the bytes each moves (GPU)
-  add_executable(glm5next_kernel_bench tests/models/glm5next/kernels/bench.cpp)
-  target_include_directories(glm5next_kernel_bench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})
-  target_link_libraries(glm5next_kernel_bench PRIVATE model_glm5next ${_gpu_runtime_target})
-  basalt_gpu_test(NAME glm5next_kernel_bench COMMAND glm5next_kernel_bench)
-  # Ada fork: these oracle programs run only on sm_120 hardware and exit 77 (the project's skip code) without such
-  # a card; without the property ctest counts their skip as a failure (upstream CI is Blackwell-only and
-  # never reaches it). The model's functional GPU tests above run here and pass.
-  set_tests_properties(kda_parity kda_front_parity kda_norm_parity kpool_parity idx_score_parity idx_select_parity
-                       mla_sparse_parity cell_expand_parity head_transpose_parity expert_sum_parity glm5next_kernel_bench
-                       PROPERTIES SKIP_RETURN_CODE 77)
   # the pack reader against a tiny generated pack - geometry, tensors and experts layout (no GPU)
   add_executable(glm5next_pack_test tests/models/glm5next/pack_test.cpp)
   target_include_directories(glm5next_pack_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${_gpu_include_directories})

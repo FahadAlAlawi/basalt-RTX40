@@ -171,15 +171,13 @@ std::string arch_name(const GpuCard& c) { return "sm_" + std::to_string(c.cc_maj
 
 }  // namespace
 
-// The Ada port: every card runs the whole engine, on compute capability 12.0 or 8.9 — an 8.9 build compiles out what
-// needs 9.0 or FP4 tensor cores and the callers take plain kernels there, so a main card and a second card follow one
-// rule. Whether this build holds device code for a card is checked at start (build_archs.hpp): an Ada card beside a
-// Blackwell one needs -DCMAKE_CUDA_ARCHITECTURES="120;89" (or -DPEER_ADA=ON, which adds 89).
+// The Ada port: every card runs the whole engine, on compute capability 8.9 - an 8.9 build compiles out what
+// needs 9.0 or FP4 tensor cores and the callers take plain kernels there, so a main card and a second card follow
+// one rule. Ada fork: 8.9 is the only capability this tree builds; Blackwell cards are served by upstream.
+// Whether this build holds device code for a card is still checked at start (build_archs.hpp).
 bool gpu_main_supported(const GpuCard& c) {
-    // 12.0 (discrete Blackwell) and 12.1 (the GB10/N1X family, the Arm64 build) are the family this fork
-    // keeps whole; 8.9 is the Ada port every kernel has a form for
-    return c.cc_major == 0 || (c.cc_major == 12 && (c.cc_minor == 0 || c.cc_minor == 1)) ||
-           (c.cc_major == 8 && c.cc_minor == 9);
+    // 8.9 is the Ada port every kernel has a form for; cc 0 is the no-probe fallback
+    return c.cc_major == 0 || (c.cc_major == 8 && c.cc_minor == 9);
 }
 // Every architecture a main card takes is also a second card here: this build's kernels all have an 8.9 form.
 bool gpu_peer_supported(const GpuCard& c) { return gpu_main_supported(c); }
@@ -221,10 +219,10 @@ GpuChoice choose_gpus(const GpuSpec& spec, GpuMode mode, const std::string& shar
         c.cards.clear();
         return c;
     };
-    // the main card runs the model's own kernels: sm_120 or sm_89 (the Ada port gives every kernel an 8.9 form)
+    // the main card runs the model's own kernels: sm_89 (the Ada port gives every kernel an 8.9 form)
     if (known && !gpu_main_supported(visible[(size_t) c.cards[0]]))
         return refuse("gpu " + shown + ": " + gpu_label(visible, c.cards[0]) + " is " + arch_name(visible[(size_t) c.cards[0]]) +
-                      "; the main card must be sm_120 or sm_89");
+                      "; this fork builds for sm_89 (Ada); Blackwell cards are served by upstream");
     // what the settings say about the number of cards
     const size_t count = c.cards.size();
     const std::string mode_text = gpu_mode_name(mode);

@@ -3,7 +3,7 @@ name: ci
 # Pull requests run the same jobs as main. Changes that only touch docs/ or Markdown files skip CI (community.yml checks the community rows). A pull
 # request that changes no native code (only the Python server, Python tools, requirements or Markdown) runs lint alone: the builds need a
 # C++/CUDA/CMake file, a test, a tool a CPU test runs, or the CI files themselves. Fork pull requests get a read-only token and no secrets (none are used).
-# No GPU is available: the engine is compiled for sm_120 and only the `cpu`-labelled tests run.
+# No GPU is available: the engine is compiled for sm_89 (Ada) and only the `cpu`-labelled tests run.
 on:
   pull_request:
     paths-ignore:
@@ -163,7 +163,7 @@ jobs:
           -DWERROR="$WERROR"
           -DBASALT_MODELS=all
           -DBUILD_TESTING=ON
-          -DCMAKE_CUDA_ARCHITECTURES="${{ runner.arch == 'ARM64' && '121;89' || '120;89' }}"
+          -DCMAKE_CUDA_ARCHITECTURES="89"
           -DCMAKE_C_COMPILER_LAUNCHER=ccache
           -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache
@@ -257,7 +257,7 @@ jobs:
           -DWERROR=ON
           -DBUILD_TESTING=ON
           -DBASALT_MODELS=${{ matrix.model }}
-          -DCMAKE_CUDA_ARCHITECTURES="120;89"
+          -DCMAKE_CUDA_ARCHITECTURES="89"
           -DCMAKE_C_COMPILER_LAUNCHER=ccache
           -DCMAKE_CXX_COMPILER_LAUNCHER=ccache
           -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache

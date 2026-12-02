@@ -55,7 +55,7 @@ These results are from one specific system and configuration. Actual performance
 
 ## Supported GPUs
 
-This version is designed for NVIDIA Ada-generation GPUs, including:
+This fork targets NVIDIA Ada-generation GPUs (compute capability 8.9) exclusively, including:
 
 - GeForce RTX 4050
 - GeForce RTX 4060
@@ -66,7 +66,9 @@ This version is designed for NVIDIA Ada-generation GPUs, including:
 - NVIDIA L40 and L40S
 - NVIDIA RTX 6000 Ada Generation
 
-Compatible NVIDIA Blackwell systems can be built from the same source without the architecture flag. The prebuilt releases on the Releases page are built for the RTX 40-series (compute capability 8.9).
+Blackwell systems (12.0/12.1) are served by upstream, which covers them better; this tree no longer builds for
+them. Every card here is an Ada one: the build refuses anything else at start, and the prebuilt releases on the
+Releases page are built for the RTX 40-series (compute capability 8.9).
 
 ## Tested models
 

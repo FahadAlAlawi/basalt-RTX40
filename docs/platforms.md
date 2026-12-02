@@ -1,24 +1,24 @@
 # Platforms
 
-Linux x64 and Windows x64 with NVIDIA Blackwell (sm_120), and Arm64 with an integrated Blackwell GPU (sm_121): Linux on the DGX
-Spark and Windows on Arm on the RTX Spark laptops, described in [arm64](arm64.md). Linux x64 is where the engine is tested and
+Linux x64, Windows x64 and Arm64, each with an NVIDIA Ada (sm_89) card: this fork's only supported capability.
+Linux x64 is where the engine is tested and
 benchmarked. CI builds all but Windows on Arm and runs the CPU tests on each. The GPU tests and the quality suite need a card.
 
-This fork also runs every path on sm_89 (Ada), as the only card, the main card or a second card, in a build that holds
-sm_89 code ([GPUs](configuration/gpus.md#an-ada-sm_89-card), [Ada port notes](../notes/ADA_PORT_NOTES.md)); every other
-architecture is refused. Upstream is narrower: its main card is always sm_120, and sm_89 (Ada) appears only, in a
-build with `-DPEER_ADA=ON`, as a Flash-Next, GLM-5.3-Flash, DeepSeek or Hy4-flash peer that holds and computes experts
-([GPUs](configuration/gpus.md#an-older-peer-card)); every other path and architecture is Blackwell-only.
+This fork is an Ada-only build line: every path runs on sm_89 (RTX 40-series, L4/L40/L40S, RTX 6000 Ada) as the
+only card, the main card or a second card, and every other architecture is refused at start and at configure
+([GPUs](configuration/gpus.md), [Ada port notes](../notes/ADA_PORT_NOTES.md)). Blackwell cards (sm_120, sm_121)
+are served by upstream, which covers them better; the Arm64 CPU stays (NEON kernels, a discrete Ada card), only
+its integrated Blackwell GPU is out.
 
 | | Linux | Windows | Linux Arm64 |
 | --- | --- | --- | --- |
-| OS | x86-64, AVX2 (AVX-512 used when present) | Windows 10 1903+ x64 | Armv8.2 with the dot product, an integrated sm_121 GPU |
+| OS | x86-64, AVX2 (AVX-512 used when present) | Windows 10 1903+ x64 | Armv8.2 with the dot product, a discrete sm_89 GPU |
 | Compiler, build | GCC 13+, CMake 3.24+ | MSVC 19.44 (VS 2022), CMake 3.24+, Ninja | GCC 13+, CMake 3.24+ |
 | CUDA, Python | 13, 3.10+ | 13, 3.10+ | 13, 3.10+ |
 
 ## Release archives
 
-Each release carries `basalt-vX.Y.Z-linux-x64.tar.gz`, `basalt-vX.Y.Z-linux-arm64.tar.gz` (the DGX Spark's, built for 12.1) and
+Each release carries `basalt-vX.Y.Z-linux-x64.tar.gz`, `basalt-vX.Y.Z-linux-arm64.tar.gz` (Ada builds on Arm hosts) and
 `basalt-vX.Y.Z-windows-x64.zip`: `bin/` (`basalt`, `basalt-bench`,
 `basalt-probe`, `basalt-vision`), `serve/`, `tools/` (what the server imports), `data/`, `docs/`, `requirements.txt` and the licences.
 They hold no CUDA libraries and no Python environment. Needs:
