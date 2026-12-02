@@ -553,11 +553,10 @@ int QfnRuntime::init_conversations() {
     sp.on_chunk = [&](const float* R_rows, int64_t T, int64_t p0, std::string& e) -> bool {
         std::vector<int32_t> nxt((size_t) T);
         for (int64_t t = 0; t < T; ++t) nxt[(size_t) t] = (int32_t) cur[(size_t) (p0 + t + 1)];
-        // batched through the prompt path when it can (one GPU: a layer split's drafter is on the last stage)
-        // Ada fork: this wave's batched draft_kv stalls the first verify window on sm_89 (v0.2.1 did not);
-        // on an Ada build route the drafter's prompt through its host prefill instead - the same appends.
-        const bool batched = mtp_on && !multi_gpu && basalt::build_has_arch(12, 0) && sp.draft_kv(mtp, R_rows, nxt.data(), T, p0, e);
-        if (!e.empty() || (mtp_on && !batched && !mtp.prefill(R_rows, nxt.data(), T, p0, e))) return false;
+        // Ada fork: the drafter's prompt runs through its host prefill (the batched draft_kv form this wave
+        // added stalls the first verify window on sm_89, and this tree has no Blackwell card to take it; the
+        // two forms write the same K/V). One call site fewer, one failure class gone.
+        if (!e.empty() || (mtp_on && !mtp.prefill(R_rows, nxt.data(), T, p0, e))) return false;
         // progress for the server window: PP <position reached> <prompt tokens> <ms> <fresh tokens/s>
         const int64_t done = p0 + T;
         pp_reached = done;

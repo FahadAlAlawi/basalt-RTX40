@@ -345,58 +345,15 @@ void moe_apply(Model& m, const Layer& L, uint16_t* resid, const float* xn, const
         if (chunk) kernels::bf16_rows_dot(x, L.router, ms.logits, n, ld, H, s);   // a chunk: the tensor-core projection
         else kernels::moe::router(x, L.router, n, H, ld, ms.logits, ld, s);
         kernels::moe::top_k(ms.logits, ld, n, E, K, ms.idx, ms.wgt, s);
-        if (chunk && fp4_tensor_cores()) {   // a chunk: the pairs by expert through two FP4 block-scaled products (12.0 and up)
-            namespace fp4 = prefill::fp4;
-            const int pairs = n * K;
-            kernels::moe::group(ms.idx, n, K, E, ms.bounds, ms.tok, ms.dst, ms.exp, s);
-            fp4::plan_blocks(ms.bounds, E, ms.tile_off, ms.blk_off, s);
-            fp4::quantize_tokens(x, n, H, H, ms.a4x, ms.gsx, s, true);
-            fp4::Product p;
-            p.base = L.experts;
-            p.stride = ex.blob;
-            p.blk_off = ms.blk_off;
-            p.blocks = fp4::max_blocks(pairs, E);
-            p.n = E;
-            p.w_rows = 2 * F;
-            p.w_cols = H;
-            p.a4 = ms.a4x;
-            p.gs = ms.gsx;
-            p.bounds = ms.bounds;
-            p.ids = ms.tok;
-            p.tokens = n;
-            p.swiglu = true;   // each NVFP4 blob ends in its {s_gate, s_up, s_down, 0}: the SwiGLU applies them
-            p.tail_off = kernels::moe::tail_offset(H, F);
-            uint16_t* h16 = reinterpret_cast<uint16_t*>(ms.gu);
-            p.dst_f16 = h16;
-            p.ld_dst = F;
-            p.two = true;
-            fp4::run(p, s);
-            fp4::quantize_f16(h16, ms.bounds, ms.tile_off, E, ms.a4h, ms.gsh, F, F, pairs, s);
-            fp4::Product d = p;
-            d.swiglu = false;
-            d.ids = nullptr;
-            d.w_off = 2 * (size_t) F * ((size_t) H / 64 * 36);
-            d.w_rows = H;
-            d.w_cols = F;
-            d.a4 = ms.a4h;
-            d.gs = ms.gsh;
-            d.tile_off = ms.tile_off;
-            d.dst_f16 = reinterpret_cast<uint16_t*>(ms.y);   // the pairs' rows as FP16, half the traffic of the combine's reads
-            d.dst = nullptr;
-            d.dst_ids = ms.dst;
-            d.ld_dst = H;
-            fp4::run(d, s);
-            if (shared_ready) cudaStreamWaitEvent(s, shared_ready, 0);
-            kernels::moe::combine_f16(resid + (size_t) t0 * H, d.dst_f16, ms.wgt, ms.logits + E, ld, shared + (size_t) t0 * H, n, K, H, s);
-        } else {
-            kernels::moe::expert_rows(x, n, H, ms.xh, s);
-            kernels::moe_plan(ms.idx, n, K, E, L.expert_blobs, ms.ptr, ms.start, ms.n_groups, ms.dst, ms.tok, s);
-            const kernels::moe::TilePlan tp{ms.ptr, ms.start, ms.n_groups, ms.dst, ms.tok, n * K};
-            kernels::moe::gate_up_tile(ex, tp, ms.xh, ms.h16, s);
-            kernels::moe::down_tile(ex, tp, ms.h16, ms.y, s);
-            if (shared_ready) cudaStreamWaitEvent(s, shared_ready, 0);
-            kernels::moe::combine(resid + (size_t) t0 * H, ms.y, ms.wgt, ms.logits + E, ld, shared + (size_t) t0 * H, n, K, H, s);
-        }
+        // Ada fork: the FP4 block-scaled products (compute 12.0 and up) are removed; a chunk's pairs
+        // always take the tile kernels - the W4A16 decode-window path this fork was built for.
+        kernels::moe::expert_rows(x, n, H, ms.xh, s);
+        kernels::moe_plan(ms.idx, n, K, E, L.expert_blobs, ms.ptr, ms.start, ms.n_groups, ms.dst, ms.tok, s);
+        const kernels::moe::TilePlan tp{ms.ptr, ms.start, ms.n_groups, ms.dst, ms.tok, n * K};
+        kernels::moe::gate_up_tile(ex, tp, ms.xh, ms.h16, s);
+        kernels::moe::down_tile(ex, tp, ms.h16, ms.y, s);
+        if (shared_ready) cudaStreamWaitEvent(s, shared_ready, 0);
+        kernels::moe::combine(resid + (size_t) t0 * H, ms.y, ms.wgt, ms.logits + E, ld, shared + (size_t) t0 * H, n, K, H, s);
     }
 }
 

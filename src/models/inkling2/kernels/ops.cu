@@ -544,8 +544,6 @@ __global__ void __launch_bounds__(32) expert_read_ahead_kernel(const unsigned lo
             const char* src = (const char*) blobs[i] + ro;
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900   // no bulk prefetch below 9.0: a line at a time
             for (uint64_t q = 0; q < take; q += 128) asm volatile("prefetch.global.L2 [%0];" ::"l"(src + q));
-#else
-            asm volatile("cp.async.bulk.prefetch.L2.global [%0], %1;" ::"l"(src), "r"((unsigned) take) : "memory");
 #endif
             last = src + take - 16;
             o += take;

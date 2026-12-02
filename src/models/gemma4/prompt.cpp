@@ -31,19 +31,9 @@ constexpr int kTypeMxfp8 = 46;
 constexpr int kMmqPairs = 2048;
 
 namespace {
-// The FP4 block-scaled tensor cores exist from compute capability 12.0 (prefill_fp4 is built for it alone): below them
-// the NVFP4 experts take the grouped native kernels, which read NVFP4 on every card.  Per device: a layer split's cards
-// may differ.
-bool fp4_tensor_cores() {
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess) { (void) cudaGetLastError(); return false; }
-    int major = 0;
-    if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) {
-        (void) cudaGetLastError();
-        return false;
-    }
-    return major >= 12;
-}
+// Ada fork: sm_89 alone - the FP4 block-scaled tensor cores (compute 12.0+, prefill_fp4) are not in any card
+// this build serves; the NVFP4 experts take the grouped native kernels, which read NVFP4 everywhere.
+bool fp4_tensor_cores() { return false; }
 }  // namespace
 
 // One allocation carved into the chunk\x27s buffers; with no base it only counts, so the sizing and the allocation agree.
@@ -367,20 +357,8 @@ void PromptPath::layers(int rows, int64_t pos0, bool span, const std::vector<Seg
                 dn.swiglu = false, dn.gelu = false, dn.ids = nullptr, dn.w_off = L.down_off, dn.w_rows = E, dn.w_cols = Fk;
                 dn.act = mxh_, dn.act_rows = P, dn.dst_f16 = nullptr, dn.dst = ex_, dn.dst_ids = dst_, dn.ld_dst = E;
                 mx8::run(dn, st);
-            } else if (fp4_tensor_cores()) {   // NVFP4 on the FP4 tensor cores (12.0 and up)
-                fp4::plan_blocks(bounds_, NE, tile_off_, blk_off_, st);
-                fp4::quantize_tokens(xn_, rows, E, E, a4x_, gsx_, st, true);
-                fp4::Product up;
-                up.blobs = blobs, up.blk_off = blk_off_, up.blocks = fp4::max_blocks(P, NE), up.n = NE;
-                up.w_rows = 2 * Fe, up.w_cols = E, up.a4 = a4x_, up.gs = gsx_, up.bounds = bounds_, up.ids = tok_, up.tokens = rows;
-                up.swiglu = true, up.gelu = true, up.tail_off = L.bytes - 16, up.dst = h_, up.ld_dst = Fe, up.two = true;
-                fp4::run(up, st);
-                fp4::quantize(h_, nullptr, bounds_, tile_off_, NE, a4h_, gsh_, Fe, Fe, P, st, true);
-                fp4::Product dn = up;
-                dn.swiglu = false, dn.gelu = false, dn.ids = nullptr, dn.w_off = L.down_off, dn.w_rows = E, dn.w_cols = Fe;
-                dn.a4 = a4h_, dn.gs = gsh_, dn.tile_off = tile_off_, dn.dst = ex_, dn.dst_ids = dst_, dn.ld_dst = E;
-                fp4::run(dn, st);
-            } else {   // below 12.0: the pairs through the grouped native kernels the decode path runs
+            } else {   // Ada fork: sm_89 has no FP4 tensor cores; the NVFP4 pairs take the grouped native
+                       // kernels the decode path runs (upstream's 12.0 branch is removed here)
                 // The FP4 block-scaled MMA has no form below 12.0 and prefill_fp4 is built for 12.0a alone, so the
                 // chunk's activations go to q8_1 and the pairs, one block at a time, through native_expert_grouped -
                 // the same kernels, GELU and pack scale tails the decode path reads, so prompt and decode agree.

@@ -736,11 +736,7 @@ __global__ void __launch_bounds__(SCORE_WARPS * 32) block_scores_rg_kernel(const
 constexpr int CL_N = 8;        // CTAs per query (the portable cluster size)
 constexpr int CL_T = 1024;     // threads per CTA
 constexpr int CL_MAXQ = 16;    // larger calls (prefill sub-batches) fill the GPU with one CTA per query already
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
-#define SEL_CLUSTER 1
-#else
 #define SEL_CLUSTER 0   // an older target's code is a trap; qsa_block_topk_cluster never launches it there
-#endif
 
 #if SEL_CLUSTER
 __device__ __forceinline__ void cl_arrive() { asm volatile("barrier.cluster.arrive.release.aligned;\n" ::: "memory"); }
@@ -1191,11 +1187,8 @@ bool topk_cluster_launch(const float* scores, const int32_t* steps, int64_t nq, 
     cfg.stream = (cudaStream_t) stream;
     cfg.attrs = at;
     cfg.numAttrs = 1;
-    if (pdl_launch_wanted()) {   // a dependent of the scores kernel
-        at[1].id = cudaLaunchAttributeProgrammaticStreamSerialization;
-        at[1].val.programmaticStreamSerializationAllowed = 1;
-        cfg.numAttrs = 2;
-    }
+    // Ada fork: pdl_launch_wanted (the programmatic edge) is gone with pdl.hpp's Blackwell path; this launch only
+    // runs on 9.0+ clusters anyway, which topk_cluster_launch's occupancy check refuses here.
     const cudaError_t e = cudaLaunchKernelEx(&cfg, kern, scores, steps, max_blocks, cap, ids);
     if (e != cudaSuccess) { basalt::log::error("basalt", "qsa_block_topk cluster: %s", cudaGetErrorString(e)); std::exit(1); }
     return true;

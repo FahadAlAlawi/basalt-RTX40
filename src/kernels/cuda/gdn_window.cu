@@ -32,9 +32,7 @@ namespace cg = cooperative_groups;
 // SPLIT form (no cluster), which the peer mixer item, dec_gdn_rec_split and dec_gdn_rec_seg_split run; the callers take
 // the unfused recurrence (dec_gdnf_mode() == 0) or the split forms on such a card.  BASALT_ARCH_BELOW_SM90 is CMake's: a
 // build with no architecture of 9.0 or up.
-#if defined(BASALT_ARCH_BELOW_SM90) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900)
 #define REC_NO_CLUSTER 1
-#endif
 
 namespace basalt::kernels {
 namespace {
@@ -199,11 +197,7 @@ __device__ __forceinline__ void rec_sync() {
 // One block of a head's cluster.  `head` = the launch's value head (head_map), `rank` = its column group.  SPLIT: no cluster and no z; the
 // head's raw output goes to a.o for dec_gdn_rec_norm.  GIN (with SPLIT): the gates come computed, alpha of token t at
 // gin_a[t * h_v + gh] and beta at gin_b[t * h_v + gh] (dec_gdn_gates).
-#ifdef REC_NO_CLUSTER
 using RecCluster = void;   // no cluster_group below compute capability 9.0: only SPLIT blocks run, with nullptr
-#else
-using RecCluster = cg::cluster_group;
-#endif
 template<int MAXT, int NJ, bool SPLIT, bool SUB = false, bool GIN = false,
          class Smem = RecSmem<NJ, rec_rows(MAXT), SPLIT, GIN>>
 __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, int rank, Smem& sm,
@@ -255,30 +249,11 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
                 ab_pair<NJ>(a, sm.wab, t, lane, dt, sa, al, be);
                 if (lane == 0) { sm.g[t] = al; sm.b[t] = be; }
             }
-#ifdef REC_NO_CLUSTER
         } else {   // unreachable below compute capability 9.0: only the SPLIT form runs there
             __trap();   // a non-SPLIT block is never launched on such a card
         }
-#else
-        } else {   // a token per warp of the cluster, written into every rank's shared memory once all four have started
-            asm volatile("barrier.cluster.arrive.relaxed.aligned;" ::: "memory");
-            asm volatile("barrier.cluster.wait.aligned;" ::: "memory");
-            for (int t = rank * RG + rg; t < T; t += 4 * RG) {
-                float al, be;
-                ab_pair<NJ>(a, sm.wab, t, lane, dt, sa, al, be);
-                if (lane < 4) {
-                    *cluster->map_shared_rank(&sm.g[t], lane) = al;
-                    *cluster->map_shared_rank(&sm.b[t], lane) = be;
-                }
-            }
-            asm volatile("barrier.cluster.arrive.release.aligned;" ::: "memory");   // waited on before the gates are read
-        }
-#endif
     }
     pdl_wait();
-#ifndef REC_NO_CLUSTER
-    if constexpr (!SPLIT) asm volatile("barrier.cluster.wait.acquire.aligned;" ::: "memory");
-#endif
     if constexpr (GIN) {   // thread t's gates, read by thread t and, past the barriers below, the block
         if (tid < T) { sm.g[tid] = gin_a[(size_t) tid * a.h_v + gh]; sm.b[tid] = gin_b[(size_t) tid * a.h_v + gh]; }
     }
@@ -387,11 +362,7 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
             for (int r = 0; r < RPG; ++r) sb[r * row_stride] = s[r];
         }
     }
-#ifdef REC_NO_CLUSTER
     if constexpr (!GIN) {   // below 9.0 dec_gdn_rec runs as the split form, which then leaves the state too
-#else
-    if constexpr (!SPLIT) {
-#endif
         if (a.state_out != nullptr) {   // every row kept: the commit's state and conv history, from registers
             float* ob = a.state_out + ((size_t) (rg * RPG) * a.h_v + gh) * S + col;
 #pragma unroll
@@ -414,53 +385,16 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
                 if (rg == 1) oh[cv * 3 + j] = last3(hv, xv, j);
             }
         }
-#ifdef REC_NO_CLUSTER
         if (SPLIT) return;
         __trap();   // unreachable: a non-SPLIT block is never launched below compute capability 9.0
-#else
-        // every rank's sums of squares, pushed into every rank's shared memory (every rank has started: the gates' barrier)
-        // before one cluster barrier
-        if (rg == 0) {
-#pragma unroll
-            for (int t0 = 0; t0 < MAXT; t0 += 8) {   // eight tokens a pass: lane 4 i + r sends token t0 + i to rank r
-                const int t = t0 + lane / 4, r = lane % 4;
-                const float v = __shfl_sync(0xffffffffu, wsum_t, t & 31);
-                if (t < T) *cluster->map_shared_rank(&sm.wsum[t][rank], r) = v;
-            }
-        }
-        cluster->sync();
-        stamp(a, 7);
-
-        // ---- the gated RMS norm and the q8_1 of the output: one warp, one q8_1 block per token
-        if (rg == 0) {
-#pragma unroll
-            for (int t = 0; t < MAXT; ++t) {
-                if (t >= T) break;
-                const float ss = sm.wsum[t][0] + sm.wsum[t][1] + sm.wsum[t][2] + sm.wsum[t][3];
-                norm_q8(a, t, head, hm.nvl, rank, lane, sm.oc[t][lane], ss, gam, zz[t]);
-            }
-        }
-        stamp(a, 8);
-        stamp(a, 9);
-#endif  // !REC_NO_CLUSTER
     }
 }
 
-#ifdef REC_NO_CLUSTER
 #define REC_CLUSTER_DIMS   // no cluster attribute below compute capability 9.0; the kernel traps if it is ever launched
-#else
-#define REC_CLUSTER_DIMS __cluster_dims__(4, 1, 1)
-#endif
 
 template<int MAXT, int NJ>
 __global__ void REC_CLUSTER_DIMS __launch_bounds__(S) rec_kernel(const DecRecArgs a, int T) {
-#ifdef REC_NO_CLUSTER
     __trap();
-#else
-    __shared__ RecSmem<NJ, rec_rows(MAXT)> sm;
-    cg::cluster_group cl = cg::this_cluster();
-    rec_block<MAXT, NJ, false>(a, T, blockIdx.x / 4, blockIdx.x % 4, sm, &cl);
-#endif
 }
 
 template<int MAXT, int NJ>
@@ -499,15 +433,7 @@ template<int MAXT, int NJ>
 __global__ void REC_CLUSTER_DIMS __launch_bounds__(S) rec_seg_kernel(const DecRecArgs a0, const SegRow* rows,
                                                                      size_t state_off, const SegDst* dst,
                                                                      size_t off_c, size_t off_hv) {
-#ifdef REC_NO_CLUSTER
     __trap();
-#else
-    const SegRow r = rows[blockIdx.y];
-    if (r.j != 0) return;
-    __shared__ RecSmem<NJ, rec_rows(MAXT)> sm;
-    cg::cluster_group cl = cg::this_cluster();
-    rec_block<MAXT, NJ, false>(seg_args(a0, r, state_off, dst, off_c, off_hv), r.n, blockIdx.x / 4, blockIdx.x % 4, sm, &cl);
-#endif
 }
 
 // rec_split_kernel over a segmented window (rec_seg_kernel's rows), without clusters (a cluster launch keeps at most two

@@ -739,13 +739,10 @@ __global__ void __launch_bounds__(512) head_final_kernel(DsHead h, const Q81* __
     __syncthreads();
     pick_or_draw_block(f, n, n_tiles, part, i, dm, prev, conf + i, q_ids_row, q_p_row);
     __syncthreads();
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900
-    // the pick as pick_block left it in shared memory (what thread 0 stored to *prev): below 9.0 the compiler may load
-    // the restrict-qualified *prev before the barrier, ahead of thread 0's store
+    // Ada fork: the pick as pick_block left it in shared memory (what thread 0 stored to *prev): below 9.0 the
+    // compiler may load the restrict-qualified *prev before the barrier, ahead of thread 0's store. This build
+    // is 8.9 alone, so the guard is unwrapped (upstream's sm_90 side read *prev directly).
     const int pick = f.cnt < 0x7fffffff ? f.cnt : 0;
-#else
-    const int pick = *prev;
-#endif
     if (tid == 0) ids[i] = pick;
     if (warp == 0) reinterpret_cast<uint4*>(w1_row)[lane] = reinterpret_cast<const uint4*>(w1 + (int64_t) pick * kDsRank)[lane];
 }
@@ -1512,13 +1509,8 @@ __global__ void __launch_bounds__(512) head_final_batch_kernel(DsHead h, const Q
     __syncthreads();
     pick_or_draw_block(f, n, n_tiles, part, step_i, dm_b, prev_b, conf_b + step_i, qi_b, qp_b);
     __syncthreads();
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900
-    // the pick as pick_block left it in shared memory (what thread 0 stored to *prev_b): below 9.0 the compiler may load
-    // the restrict-qualified *prev_b before the barrier, ahead of thread 0's store - head_final_kernel's precedent
+    // Ada fork: same shared-memory pick as head_final_kernel; the guard is unwrapped (see that kernel).
     const int pick = f.cnt < 0x7fffffff ? f.cnt : 0;
-#else
-    const int pick = *prev_b;
-#endif
     if (tid == 0) ids_b[step_i] = pick;
     if (warp == 0) reinterpret_cast<uint4*>(w1_b)[lane] = reinterpret_cast<const uint4*>(w1 + (int64_t) pick * kDsRank)[lane];
 }

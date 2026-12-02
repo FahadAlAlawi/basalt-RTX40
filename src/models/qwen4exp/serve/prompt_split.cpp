@@ -405,9 +405,8 @@ bool QfnRequest::read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool&
         if (!ok || !runtime_.mtp_on) break;
         std::vector<int32_t> nxt((size_t) rl.n);
         for (int64_t t = 0; t < rl.n; ++t) nxt[(size_t) t] = (int32_t) runtime_.cur[(size_t) (rl.cell0 + t + 1)];
-        // Ada fork: same stall as the single-card batched draft (conversation.cpp); the host prefill on Ada builds.
-        const bool batched = basalt::build_has_arch(12, 0) && runtime_.sp.draft_kv(runtime_.mtp, rl.rows, nxt.data(), rl.n, rl.cell0, e);
-        ok = e.empty() && (batched || runtime_.mtp.prefill(rl.rows, nxt.data(), rl.n, rl.cell0, e));
+        // Ada fork: the host prefill is the drafter's prompt path (see conversation.cpp).
+        ok = e.empty() && runtime_.mtp.prefill(rl.rows, nxt.data(), rl.n, rl.cell0, e);
     }
     relays.clear();
     const double ms_draft = std::chrono::duration<double, std::milli>(Clock::now() - td).count();

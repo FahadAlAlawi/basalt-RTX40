@@ -306,12 +306,8 @@ __device__ __forceinline__ void index_key_finish(float* y, float* red, int t, in
 // 8.9 build, or any device pass under 9.0) index_key_kernel has no cluster attribute and traps if it is ever launched;
 // index_keys() runs index_key_block_kernel there instead. BASALT_ARCH_BELOW_SM90 is CMake's: a build with no
 // architecture of 9.0 or up.
-#if defined(BASALT_ARCH_BELOW_SM90) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900)
 #define KEY_NO_CLUSTER 1
 #define KEY_CLUSTER_DIMS
-#else
-#define KEY_CLUSTER_DIMS __cluster_dims__(kKeyBlocks, 1, 1)
-#endif
 
 // Index key of a closed group: rms_norm(w_idx_k . comp) * norm_w, rotated at the group's first position. A cluster
 // of kKeyBlocks blocks per token splits the projection's rows; block 0 gathers them and finishes the key.
@@ -1669,27 +1665,7 @@ namespace {
 // Whether the current device runs index_key_kernel's cluster form: compute capability 9.0 or up, in a build with code
 // for it. Otherwise index_key_block_kernel computes the same key.
 bool key_clusters() {
-#ifdef BASALT_ARCH_BELOW_SM90
     return false;
-#else
-    static std::atomic<signed char> known[64];   // per device: 0 unknown, 1 no, 2 yes
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) {
-        (void) cudaGetLastError();
-        return false;
-    }
-    signed char k = known[dev].load(std::memory_order_acquire);
-    if (k == 0) {
-        int major = 0;
-        if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) {
-            (void) cudaGetLastError();
-            return false;
-        }
-        k = major >= 9 ? 2 : 1;
-        known[dev].store(k, std::memory_order_release);
-    }
-    return k == 2;
-#endif
 }
 
 // The index keys of the groups the call closed.

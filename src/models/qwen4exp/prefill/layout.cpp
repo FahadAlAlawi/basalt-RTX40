@@ -155,25 +155,8 @@ struct MoeBufs { size_t gu, h, xq, hq; };
 // An NVFP4 pack's prompt experts run on the FP4 tensor cores: the activation planes, token scales and tile tables sit
 // in Xq (the layer's token planes) and Hq (H planes).
 // Only when every card the engine uses has them (compute capability 12.x). The process sees only its own cards
-// (gpu_select's CUDA_VISIBLE_DEVICES), so a Blackwell main card with an Ada tier card reads every prompt chunk through
-// MMQ on both: the buffers, the chunk plan, the peer's share and each row's rounding then do not depend on which card
-// reads a layer, and the decisions made once on the main card (fp4_pack, fp4_every_layer) hold on every card.
-bool fp4_tensor_cores() {
-    static const bool every = [] {
-        int n = 0;
-        if (cudaGetDeviceCount(&n) != cudaSuccess || n < 1) { (void) cudaGetLastError(); return false; }
-        for (int dev = 0; dev < n; ++dev) {
-            int major = 0;
-            if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) {
-                (void) cudaGetLastError();
-                return false;
-            }
-            if (major < 12) return false;
-        }
-        return true;
-    }();
-    return every;
-}
+// Ada fork: every card of every build here is sm_89, which has no FP4 block-scaled tensor cores (12.0+).
+bool fp4_tensor_cores() { return false; }
 bool fp4_pack() {
     static const bool any = [] {
         const auto& lay = basalt::kernels::cpu::expert_layout();

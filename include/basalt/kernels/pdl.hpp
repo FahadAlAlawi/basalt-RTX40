@@ -1,14 +1,12 @@
 // include/basalt/kernels/pdl.hpp - programmatic dependent launch.
 //
-// A kernel started through launch_pdl inside a PdlScope may begin while the kernel before it on the stream is still
-// finishing.  Every such kernel calls pdl_wait() on every path before it reads memory an earlier kernel writes and
-// before it writes anything (only constant data such as weights may be read before it): pdl_wait() returns once the
-// kernels before it on the stream have completed and their writes are visible, so the results are those of the plain
-// launch.  Only the launch overlaps.
-//
-// launch_pdl is the plain <<<>>> launch outside a PdlScope, before CUDA 12.3, and on a device or a kernel build below
-// compute capability 9.0 (where pdl_wait() compiles to nothing).  pdl_wait() in a
-// kernel launched the plain way returns at once.
+// Ada fork: griddepcontrol needs compute capability 9.0+, so on this build's only capability (8.9) pdl_wait() and
+// pdl_launch_dependents() were already empty device functions and launch_pdl always fell through to the plain
+// <<<>>> launch: the plain launch is the behavior, not a change of it. What this file no longer carries is the
+// cudaLaunchKernelEx path with the programmatic attribute, the per-device kernel cache (pdl_kernel_ok) and the
+// map/mutex guarding it, and pdl_launch_wanted for the hand-made cluster launches - all Blackwell-era machinery
+// whose 8.9 outcome was the ordinary stream-ordered launch. The scope bookkeeping stays: the verify chains set
+// and read it, and the parity tests bound the attribute count at zero, which is what it is.
 #pragma once
 
 namespace basalt::kernels {
@@ -16,7 +14,8 @@ namespace basalt::kernels {
 inline constexpr bool pdl_requested() { return true; }
 
 /// The decode chain's kernels start their dependents early (pdl_launch_dependents) and stage their first weights
-/// before pdl_wait, so each stage's weight reads begin during the previous stage's tail.
+/// before pdl_wait, so each stage's weight reads begin during the previous stage's tail. (9.0+ only; here they
+/// simply order the stream the plain way.)
 inline constexpr bool pdl2_requested() { return true; }
 struct PdlState {
     bool on = false;
@@ -26,14 +25,14 @@ inline PdlState& pdl_state() {
     thread_local PdlState s;
     return s;
 }
-/// Launches this thread made with the attribute (the caller resets it).
+/// Launches this thread made with the attribute (the caller resets it). On 8.9 nothing increments it.
 inline long& pdl_count() {
     thread_local long n = 0;
     return n;
 }
 
-/// The launch_pdl calls of this thread while it lives may use the attribute; `first_plain`: the first one does not
-/// (it follows something other than a kernel of this kind: a copy, a wait, another stream).
+/// The launch_pdl calls of this thread while it lives may use the attribute; on this build the flag changes no
+/// launch - it is kept so the chains that bracket stretches with PdlScope(false) and PdlScope(true) read the same.
 class PdlScope {
 public:
     explicit PdlScope(bool on, bool first_plain = false) : prev_(pdl_state()) {
@@ -53,103 +52,21 @@ private:
 #if defined(__CUDACC__)
 #include <cuda_runtime.h>
 
-#if defined(CUDART_VERSION) && CUDART_VERSION >= 12030
-#define PDL_LAUNCH 1
-#include <map>
-#include <mutex>
-#include <utility>
-#endif
-
 namespace basalt::kernels {
 
-__device__ __forceinline__ void pdl_wait() {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
-    asm volatile("griddepcontrol.wait;" ::: "memory");
-#endif
-}
+__device__ __forceinline__ void pdl_wait() {}
 
-/// Lets the next kernel on the stream (launched as a programmatic dependent) start once every block of this grid has
-/// called it or exited.  Scheduling only: the dependent still reads this grid's results after its pdl_wait().
-__device__ __forceinline__ void pdl_launch_dependents() {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
-    asm volatile("griddepcontrol.launch_dependents;" ::: "memory");
-#endif
-}
+/// A scheduling call on 9.0+ hardware; nowhere to start early from here.
+__device__ __forceinline__ void pdl_launch_dependents() {}
 
-#if defined(PDL_LAUNCH)
-/// The current device and the kernel's build both have griddepcontrol (compute capability 9.0+), per device.
-inline bool pdl_kernel_ok(const void* func) {
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess) {
-        (void) cudaGetLastError();
-        return false;
-    }
-    static std::mutex mu;
-    static std::map<std::pair<const void*, int>, bool> known;
-    std::lock_guard<std::mutex> lock(mu);
-    const auto key = std::make_pair(func, dev);
-    const auto it = known.find(key);
-    if (it != known.end()) return it->second;
-    int major = 0;
-    cudaFuncAttributes fa{};
-    bool ok = cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess && major >= 9;
-    if (ok) {
-        if (cudaFuncGetAttributes(&fa, func) != cudaSuccess) {
-            (void) cudaGetLastError();
-            ok = false;
-        } else {
-            ok = fa.ptxVersion >= 90 && fa.binaryVersion >= 90;
-        }
-    }
-    known[key] = ok;
-    return ok;
-}
-#endif
-
-/// For a launch made by hand (cudaLaunchKernelEx): true when the scope asks for the programmatic attribute here
-/// (consumes the scope's plain count as launch_pdl does).
-inline bool pdl_launch_wanted() {
-#if defined(PDL_LAUNCH)
-    PdlState& ps = pdl_state();
-    if (!ps.on) return false;
-    if (ps.plain > 0) {
-        --ps.plain;
-        return false;
-    }
-    ++pdl_count();
-    return true;
-#else
-    return false;
-#endif
-}
-
-/// `kernel<<<grid, block, smem, stream>>>(args...)`, or the same launch with programmatic stream serialization
-/// inside a PdlScope (see above).  The kernel must call pdl_wait() first.
+/// `kernel<<<grid, block, smem, stream>>>(args...)`, the only launch form of this build. The scope's plain-count
+/// bookkeeping is kept exactly as the attribute path did it on 8.9 (the first launch of a PdlScope(true, true)
+/// consumes the plain flag): the inkling reader reads pdl.on/pdl.plain to size its priming window.
 template <typename... KArgs, typename... Args>
 inline void launch_pdl(void (*kernel)(KArgs...), dim3 grid, dim3 block, size_t smem, cudaStream_t stream,
                        Args... args) {
-#if defined(PDL_LAUNCH)
     PdlState& ps = pdl_state();
-    if (ps.on) {
-        if (ps.plain > 0) {
-            --ps.plain;
-        } else if (pdl_kernel_ok((const void*) kernel)) {
-            cudaLaunchAttribute at[1];
-            at[0].id = cudaLaunchAttributeProgrammaticStreamSerialization;
-            at[0].val.programmaticStreamSerializationAllowed = 1;
-            cudaLaunchConfig_t cfg{};
-            cfg.gridDim = grid;
-            cfg.blockDim = block;
-            cfg.dynamicSmemBytes = smem;
-            cfg.stream = stream;
-            cfg.attrs = at;
-            cfg.numAttrs = 1;
-            // an error stays for the caller's launch check
-            if (cudaLaunchKernelEx(&cfg, kernel, args...) == cudaSuccess) ++pdl_count();
-            return;
-        }
-    }
-#endif
+    if (ps.on && ps.plain > 0) --ps.plain;
     kernel<<<grid, block, smem, stream>>>(args...);
 }
 

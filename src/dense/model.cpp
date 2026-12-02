@@ -455,25 +455,8 @@ void Model::vision_detach() {
     enc_bytes = 0;
 }
 
-// Whether the current card has the FP4 block-scaled tensor cores (12.0 and up); asked once per device.
-bool fp4_tensor_cores() {
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess) {
-        (void) cudaGetLastError();
-        return false;
-    }
-    static std::atomic<int> known[64] = {};   // per device: 0 unknown, 1 no, 2 yes
-    if (dev < 0 || dev >= 64) return false;
-    const int k = known[dev].load(std::memory_order_acquire);
-    if (k != 0) return k == 2;
-    int major = 0;
-    if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) {
-        (void) cudaGetLastError();
-        return false;
-    }
-    known[dev].store(major >= 12 ? 2 : 1, std::memory_order_release);
-    return major >= 12;
-}
+// Ada fork: this build is sm_89 alone, so the card never has the FP4 block-scaled tensor cores (12.0+).
+bool fp4_tensor_cores() { return false; }
 
 // A routed-expert model's dense matrices (Q8_0 blocks, which prompt chunks read through MMQ) as Q8 planes on the window gemm for
 // decode windows, which it reads in a fraction of MMQ's time: copies, made once the weights have landed (attach_drafter).  Other

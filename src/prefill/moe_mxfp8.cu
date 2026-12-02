@@ -360,9 +360,6 @@ __global__ __launch_bounds__(kThreads, 1) void gemm_kernel(const GemmArgs a) {
                     for (int mt = 0; mt < 4; ++mt)
                         mma_mxfp8_ada(acc[mt][r], af[mt], b0, b1, ue8m0_f(sa_w[mt][0] >> (8 * KS)),
                                       ue8m0_f(sa_w[mt][1] >> (8 * KS)), sb0, sb1);
-#else
-#pragma unroll
-                    for (int mt = 0; mt < 4; ++mt) mma_mxfp8<KS>(acc[mt][r], af[mt], b0, b1, sfa[mt], sfb[r]);
 #endif
                 }
             };

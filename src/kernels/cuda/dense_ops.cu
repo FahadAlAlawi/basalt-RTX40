@@ -24,9 +24,7 @@
 
 // Thread-block clusters exist from compute capability 9.0: below it (the 8.9 build, or a device pass under 9.0) the
 // cluster form of the GDN gating product traps and gdn_gating_proj launches its flat form (the same bits).
-#if defined(BASALT_ARCH_BELOW_SM90) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900)
 #define GP_NO_CLUSTER 1
-#endif
 
 namespace basalt::kernels {
 namespace {

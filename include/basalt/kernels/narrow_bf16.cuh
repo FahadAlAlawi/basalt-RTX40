@@ -24,8 +24,6 @@
 
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 1000
 #define BASALT_E2M1_PERMUTE 1   // no E2M1 conversion in this device pass (8.9)
-#else
-#define BASALT_E2M1_PERMUTE 0
 #endif
 
 namespace basalt::kernels {
@@ -36,8 +34,6 @@ __device__ __forceinline__ unsigned mul_bf16x2(unsigned a, unsigned b) {
     unsigned d;
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900
     asm("fma.rn.bf16x2 %0, %1, %2, %3;" : "=r"(d) : "r"(a), "r"(b), "r"(0x80008000u));
-#else
-    asm("mul.rn.bf16x2 %0, %1, %2;" : "=r"(d) : "r"(a), "r"(b));
 #endif
     return d;
 }

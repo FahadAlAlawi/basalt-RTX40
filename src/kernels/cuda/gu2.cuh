@@ -491,24 +491,9 @@ __global__ void __launch_bounds__(256) swiglu_q8_1_entries_pdl_kernel(const floa
 
 template<typename... KArgs, typename... Args>
 void launch_dependent_smem(void (*kernel)(KArgs...), dim3 grid, size_t smem, cudaStream_t s, Args... args) {
-#if defined(PDL_LAUNCH)
-    // without griddepcontrol the programmatic edge only adds scheduling latency
-    if (!pdl_kernel_ok((const void*) kernel)) {
-        kernel<<<grid, 256, smem, s>>>(args...);
-        return;
-    }
-#endif
-    cudaLaunchAttribute at[1];
-    at[0].id = cudaLaunchAttributeProgrammaticStreamSerialization;
-    at[0].val.programmaticStreamSerializationAllowed = 1;
-    cudaLaunchConfig_t cfg{};
-    cfg.gridDim = grid;
-    cfg.blockDim = dim3(256);
-    cfg.dynamicSmemBytes = smem;
-    cfg.stream = s;
-    cfg.attrs = at;
-    cfg.numAttrs = 1;
-    (void) cudaLaunchKernelEx(&cfg, kernel, args...);   // an error stays for the caller's check
+    // Ada fork: the programmatic edge needs griddepcontrol (compute 9.0+); on 8.9 the pdl_kernel_ok test always
+    // fell to this plain launch, so the direct form is the behavior, not a change of it.
+    kernel<<<grid, 256, smem, s>>>(args...);
 }
 
 template<typename... KArgs, typename... Args>

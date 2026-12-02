@@ -858,9 +858,6 @@ __global__ void quantize_kernel(const In* __restrict__ x, uint8_t* __restrict__ 
             unsigned short c;
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 1000
             c = (unsigned short) (e2m1_rn(v[2 * j] * inv) | (e2m1_rn(v[2 * j + 1] * inv) << 4));
-#else
-            asm("{ .reg .b8 t; cvt.rn.satfinite.e2m1x2.f32 t, %2, %1; cvt.u16.u8 %0, t; }"
-                : "=h"(c) : "f"(v[2 * j] * inv), "f"(v[2 * j + 1] * inv));   // the first source is the high nibble
 #endif
             w[j >> 2] |= (uint32_t) (c & 0xff) << (8 * (j & 3));
         }

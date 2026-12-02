@@ -186,14 +186,11 @@ static_assert(alignof(CUtensorMap) >= 64, "CUtensorMap lost its alignas: the bui
 static_assert(offsetof(HcLaunch, tm) % 64 == 0, "the TMA descriptors must sit on the map boundary");
 
 // ---------------------------------------------------------------- primitives
-// The transaction barriers, bulk and tensor copies and the async-proxy fence need compute capability 9.0.  Below it
-// these helpers trap (hc_fused_supported() is false there, so no launch reaches them); the L2 prefetch is a hint and
-// is left out.
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900
+// The transaction barriers, bulk and tensor copies and the async-proxy fence need compute capability 9.0.
+// Ada fork: this build is 8.9 alone, so the helpers below always take the trap form - hc_fused_supported()
+// is false here, no launch reaches them, and the Blackwell bodies are removed from the file. The define is
+// unguarded so the host parse pass sees it too (the macro argument, the sm_90 asm, never expands).
 #define HC_SM90_ONLY(...) __trap()
-#else
-#define HC_SM90_ONLY(...) __VA_ARGS__
-#endif
 __device__ __forceinline__ unsigned smem_u32(const void* p) { return (unsigned) __cvta_generic_to_shared(p); }
 __device__ __forceinline__ void mbar_init(uint64_t* bar, unsigned count) {
     HC_SM90_ONLY(asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;" ::"r"(smem_u32(bar)), "r"(count) : "memory"));
@@ -234,16 +231,8 @@ __device__ __forceinline__ void tma_4d(void* dst, const CUtensorMap* map, int x,
 }
 __device__ __forceinline__ void fence_proxy_async() { HC_SM90_ONLY(asm volatile("fence.proxy.async;" ::: "memory")); }
 __device__ __forceinline__ void prefetch_l2(const void* p, size_t bytes) {   // 16-byte aligned, multiple of 16
-#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900
-    const char* c = (const char*) p;
-    for (size_t o = 0; o < bytes; o += 65536) {
-        const unsigned sz = (unsigned) (bytes - o < 65536 ? bytes - o : 65536);
-        asm volatile("cp.async.bulk.prefetch.L2.global [%0], %1;" ::"l"(c + o), "r"(sz) : "memory");
-    }
-#else
     (void) p;
     (void) bytes;
-#endif
 }
 // DBG: the bench's phase times (a separate instantiation of the kernel); otherwise no code at all
 template <bool DBG>
