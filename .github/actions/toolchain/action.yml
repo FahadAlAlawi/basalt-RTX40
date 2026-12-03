@@ -37,9 +37,20 @@ runs:
 
     - name: MSVC environment
       if: runner.os == 'Windows'
-      uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
-      with:
-        arch: x64
+      shell: pwsh
+      run: |
+        # vswhere + vcvars64 instead of a third-party action: ilammy/msvc-dev-cmd is published as a node20 action
+        # (v1.13.0 is the newest release and master still declares node20), so GitHub's forced move to node24 leaves
+        # a deprecation annotation on every green Windows job that no pin can clear.
+        $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+        $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+        if (-not $vs) { throw 'no Visual Studio installation with the MSVC C++ tools was found' }
+        $vcvars = Join-Path $vs 'VC\Auxiliary\Build\vcvars64.bat'
+        $out = & cmd /c "`"$vcvars`" >nul 2>&1 && set"
+        $out | Where-Object { $_ -match '^[A-Za-z_][A-Za-z0-9_]*=' } | ForEach-Object {
+          $i = $_.IndexOf('=')
+          "$($_.Substring(0, $i))=$($_.Substring($i + 1))" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+        }
 
     - uses: hendrikmuhs/ccache-action@f09c25b45002a07be2955cbe52e8cee55643f89d # v1.2.24
       with:

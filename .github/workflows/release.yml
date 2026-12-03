@@ -22,8 +22,6 @@ concurrency:
 
 env:
   CUDA_VERSION: "13.0.2"
-  # see ci.yml: ilammy/msvc-dev-cmd is still a node20 action upstream; declare the runtime GitHub already forces
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   TAG: ${{ github.event.release.tag_name || inputs.tag }}
 
 jobs:
