@@ -209,8 +209,9 @@ jobs:
             echo "::error title=CPU test failed: ${t}::${body}"
           done < "$RUNNER_TEMP/failed.txt"
           # When the summary named nothing (a failure before ctest, or a line the awk above does not know), the tail is the
-          # only trace a reader gets without log access.
-          if [ ! -s "$RUNNER_TEMP/failed.txt" ]; then
+          # only trace a reader gets without log access. Guarded by rc: on a green step the file is empty too, and the
+          # annotation this used to emit ("no test named in the summary") showed up as an error on a passing job.
+          if [ "$rc" -ne 0 ] && [ ! -s "$RUNNER_TEMP/failed.txt" ]; then
             body=$(tail -n 40 "$log" | sed 's/%/%25/g' | awk 'NR>1{printf "%%0A"} {printf "%s", $0} END{printf "\n"}')
             echo "::error title=CPU tests failed, no test named in the summary::${body}"
           fi
@@ -282,8 +283,9 @@ jobs:
             echo "::error title=CPU test failed: ${t}::${body}"
           done < "$RUNNER_TEMP/failed.txt"
           # When the summary named nothing (a failure before ctest, or a line the awk above does not know), the tail is the
-          # only trace a reader gets without log access.
-          if [ ! -s "$RUNNER_TEMP/failed.txt" ]; then
+          # only trace a reader gets without log access. Guarded by rc: on a green step the file is empty too, and the
+          # annotation this used to emit ("no test named in the summary") showed up as an error on a passing job.
+          if [ "$rc" -ne 0 ] && [ ! -s "$RUNNER_TEMP/failed.txt" ]; then
             body=$(tail -n 40 "$log" | sed 's/%/%25/g' | awk 'NR>1{printf "%%0A"} {printf "%s", $0} END{printf "\n"}')
             echo "::error title=CPU tests failed, no test named in the summary::${body}"
           fi
