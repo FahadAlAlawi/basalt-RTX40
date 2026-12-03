@@ -81,10 +81,11 @@ endif()
 # Nothing in any build of this tree has thread-block clusters (gdn_window.cu drops __cluster_dims__ in every compile pass).
 add_compile_definitions($<$<COMPILE_LANGUAGE:CUDA>:BASALT_ARCH_BELOW_SM90=1>)
 # The architecture of the targets whose upstream form wants sm_120a's instructions: here they always take 89, where
-# the same files build their Ada kernels. Kept as a variable so upstream's set_target_properties lines merge clean.
+# the same files build their Ada kernels (prefill_fp4 is the one exception, 120a-real, and unreached on Ada: see its
+# add_library). Kept as a variable so upstream's set_target_properties lines merge clean.
 set(BASALT_CUDA_ARCHS_A "89-real")
 # The architectures the build holds device code for (include/basalt/build_archs.hpp): the engine refuses a card of
-# another one at start. A Blackwell main card with an Ada tier card needs both: -DCMAKE_CUDA_ARCHITECTURES="120;89".
+# another one at start. cmake/target_arch.cmake rejects anything but 89, so this list is always "89" in practice.
 string(REPLACE ";" "," _basalt_arch_list "${CMAKE_CUDA_ARCHITECTURES}")
 add_compile_definitions(BASALT_CUDA_ARCHS="${_basalt_arch_list}")
 if(CMAKE_CUDA_COMPILER_VERSION VERSION_LESS 13.0)
@@ -808,8 +809,8 @@ add_library(kernels STATIC src/kernels/cuda/quantize_act.cu
                         src/ngram/ple_reader.cpp)
 # the dense stack's decode-window experts on tensor cores (the E2M1 codes convert with sm_120a instructions)
 add_library(kernels_tile STATIC src/kernels/cuda/moe_tile.cu)
-# Ada fork: the singular BASALT_CUDA_ARCH_A pins 120a even in an 89-only build (target_arch.cmake keeps 120 as the
-# reference capability then); the plural list is 89-real for an Ada build and carries both for a 120;89 one.
+# Ada fork: the plural list is 89-real for this build (upstream's 120a pinned nothing here); moe_tile.cu builds its
+# Ada kernels behind the same __CUDA_ARCH__ guards.
 set_target_properties(kernels_tile PROPERTIES CUDA_ARCHITECTURES "${BASALT_CUDA_ARCHS_A}")
 target_include_directories(kernels_tile PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
 target_link_libraries(kernels_tile PUBLIC core ${_gpu_runtime_target})
@@ -2340,6 +2341,10 @@ set_target_properties(prefill_fp4_dense PROPERTIES CUDA_ARCHITECTURES "${BASALT_
 target_include_directories(prefill_fp4_dense PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(prefill_fp4_dense PUBLIC ${_gpu_runtime_target})
 add_library(prefill_fp4 STATIC src/prefill/moe_fp4.cu)
+# The one target this tree still builds for 120a, by necessity: every body in moe_fp4.cu is the FP4 block-scaled mma
+# (unguarded PTX, no 8.9 form), so an 89 pass fails to compile. It is never reached on Ada: fp4_tensor_cores() is a
+# constant false in this fork, and every caller's NVFP4 prompt path takes MMQ instead. The cost is one sm_120a cubin
+# in the binary that nothing on an Ada card loads.
 set_target_properties(prefill_fp4 PROPERTIES CUDA_ARCHITECTURES 120a-real)
 target_include_directories(prefill_fp4 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_link_libraries(prefill_fp4 PUBLIC prefill_fp4_dense mmq ${_gpu_runtime_target})

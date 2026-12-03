@@ -13,6 +13,10 @@
 #include "basalt/core/trace_ring.hpp"
 
 #if defined(BASALT_NVTX) && BASALT_NVTX
+// windows.h (via nvToolsExt) would otherwise define min/max as macros and break std::min/std::max
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <nvtx3/nvToolsExt.h>
 #define BASALT_TRACE_NVTX 1
 #else
