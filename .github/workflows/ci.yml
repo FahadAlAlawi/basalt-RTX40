@@ -31,6 +31,10 @@ concurrency:
 
 env:
   CUDA_VERSION: "13.0.2"
+  # ilammy/msvc-dev-cmd ships as a node20 action and upstream has no node24 release (v1.13.0 is the newest, and the
+  # action.yml still says node20). GitHub already forces such actions onto node24; declaring it stops the deprecation
+  # warning that otherwise lands on every green Windows job.
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 jobs:
   # native=true when the builds must run: always outside pull requests, else when a changed file is not one of the Python-only paths below
