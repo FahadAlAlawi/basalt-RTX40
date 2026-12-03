@@ -1050,10 +1050,17 @@ basalt_ship_to_bin(basalt)
 # so it cannot start there; the Linux run covers the flag for every platform
 if(BUILD_TESTING AND NOT WIN32)
   # the version this build reports: BASALT_REPORTED_VERSION is the fork's own line (version-rtx40.txt) and falls back to
-  # upstream's PROJECT_VERSION on a tree without it, so the flag is checked against what the binary actually prints
-  string(REPLACE "." "\\." _version_regex "${BASALT_REPORTED_VERSION}")
+  # upstream's PROJECT_VERSION on a tree without it, so the flag is checked against what the binary actually prints.
+  # startup.cpp prefixes a "v" only when the string is bare (upstream's "0.6.2"); the fork's already reads
+  # "Basalt-RTX40-v0.3.1" and is printed as it is.
+  if(BASALT_REPORTED_VERSION MATCHES "^Basalt-")
+    set(_version_expect "${BASALT_REPORTED_VERSION}")
+  else()
+    set(_version_expect "v${BASALT_REPORTED_VERSION}")
+  endif()
+  string(REPLACE "." "\\." _version_regex "${_version_expect}")
   basalt_cpu_test(NAME version_flag_test COMMAND basalt --version)
-  set_tests_properties(version_flag_test PROPERTIES PASS_REGULAR_EXPRESSION "^v${_version_regex}\r?\n$")
+  set_tests_properties(version_flag_test PROPERTIES PASS_REGULAR_EXPRESSION "^${_version_regex}\r?\n$")
 endif()
 target_include_directories(basalt PRIVATE ${_gpu_include_directories})
 target_link_libraries(basalt PRIVATE models serve_shared engine_session ${_gpu_runtime_target})
