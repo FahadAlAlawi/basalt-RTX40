@@ -30,11 +30,8 @@ constexpr int kTypeMxfp8 = 46;
 // (3 * pairs * n_ff_exp floats) small next to the chunk's own buffers.
 constexpr int kMmqPairs = 2048;
 
-namespace {
-// Ada fork: sm_89 alone - the FP4 block-scaled tensor cores (compute 12.0+, prefill_fp4) are not in any card
-// this build serves; the NVFP4 experts take the grouped native kernels, which read NVFP4 everywhere.
-bool fp4_tensor_cores() { return false; }
-}  // namespace
+// Ada fork: sm_89 alone - the FP4 block-scaled tensor cores (compute 12.0+, prefill_fp4) are not in any card this
+// build serves, so this file's NVFP4 experts take the grouped native kernels, which read NVFP4 everywhere.
 
 // One allocation carved into the chunk\x27s buffers; with no base it only counts, so the sizing and the allocation agree.
 struct PromptPath::Carve {
