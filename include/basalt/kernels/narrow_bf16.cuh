@@ -31,7 +31,10 @@ namespace basalt::kernels {
 /// bf16x2 a * b, both halves rounded once (mul.rn.bf16x2, 9.0+; 8.9: fma.rn.bf16x2 with a -0 addend, the same rounding of
 /// the same exact product)
 __device__ __forceinline__ unsigned mul_bf16x2(unsigned a, unsigned b) {
-    unsigned d;
+    // Initialised for the host pass: nvcc compiles this body there without __CUDA_ARCH__, the asm below drops out, and
+    // CUDA 13.0's nvcc rejects `return d;` (#549-D "used before its value is set") while 13.4 accepts it. Every device
+    // pass that calls this function (8.9 and below) overwrites it with the asm's output.
+    unsigned d = 0;
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900
     asm("fma.rn.bf16x2 %0, %1, %2, %3;" : "=r"(d) : "r"(a), "r"(b), "r"(0x80008000u));
 #endif
