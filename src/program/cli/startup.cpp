@@ -106,7 +106,7 @@ std::optional<int> start(int argc, char** argv, std::unique_ptr<CommonOptions>& 
     // turns "it crashed at step 7" into "it crashed somewhere", and the difference is a debugging session.
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc == 2 && std::strcmp(argv[1], "--version") == 0) {
-        // upstream's BASALT_VERSION is bare ("0.6.2") and takes the v; the fork's already reads "Basalt-RTX40-v0.3.0"
+        // upstream's BASALT_VERSION is bare ("0.6.2") and takes the v; the fork's already reads "Basalt-RTX40-v<version>"
         const bool named = std::strncmp(BASALT_VERSION, "Basalt-", 7) == 0;
         std::printf(named ? "%s\n" : "v%s\n", BASALT_VERSION);
         return 0;
