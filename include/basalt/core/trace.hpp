@@ -13,10 +13,8 @@
 #include "basalt/core/trace_ring.hpp"
 
 #if defined(BASALT_NVTX) && BASALT_NVTX
-// windows.h (via nvToolsExt) would otherwise define min/max as macros and break std::min/std::max
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
+// NOMINMAX is a global compile definition (CMakeLists.txt): the SDK header nvToolsExt reaches defines min/max as
+// function-like macros without it, and a platform macro inside an include/ header fails tools/check_platform_boundary.sh.
 #include <nvtx3/nvToolsExt.h>
 #define BASALT_TRACE_NVTX 1
 #else

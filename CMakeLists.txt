@@ -88,6 +88,10 @@ set(BASALT_CUDA_ARCHS_A "89-real")
 # another one at start. cmake/target_arch.cmake rejects anything but 89, so this list is always "89" in practice.
 string(REPLACE ";" "," _basalt_arch_list "${CMAKE_CUDA_ARCHITECTURES}")
 add_compile_definitions(BASALT_CUDA_ARCHS="${_basalt_arch_list}")
+# The Windows SDK header pulls min/max in as function-like macros unless NOMINMAX is set, and basalt/core/trace.hpp
+# reaches it through the CUDA toolkit's NVTX header - so this one is global rather than a guard inside the header
+# (a platform macro in an include/ header fails tools/check_platform_boundary.sh). It is inert off Windows.
+add_compile_definitions(NOMINMAX)
 if(CMAKE_CUDA_COMPILER_VERSION VERSION_LESS 13.0)
   message(FATAL_ERROR "CUDA ${CMAKE_CUDA_COMPILER_VERSION}: basalt needs CUDA 13.0 or newer")
 endif()
