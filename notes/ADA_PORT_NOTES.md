@@ -286,6 +286,26 @@ matching the earlier bisect (`14f9e0c7`, the shared engine's solo path). Documen
 characteristic; the fork's job is to ship Qwen4 support and the security/correctness fixes, not to
 re-implement the solo path.
 
+Audit notes on the merged tree (integration review, not compiler-visible):
+
+- `mid_ada_supported` already requires `r.n_embd == 32 * 8 * kAbNJ` (2560), so a 2048-wide pack can never
+  take the Ada mid chain - it falls to the unfused kernels (correct). The `mid_ada_device()` guard sitting
+  before the a3b check in `mid_chain.cu` therefore costs nothing: the a3b variant could not run on 8.9
+  anyway (`hc_fused_supported()` is false there and the init logs "device not covered").
+- `mid_chain_ada` (like upstream's `k_mid`) ignores `ssm.output_gate_activation`: a silu-gate pack that
+  reached the mid chain would get sigmoid. Inherited from upstream, and `decode/layer.cpp` already refuses
+  silu packs on the single-token path; the correct fix if it ever surfaces is a `gate_act` term in the
+  `*_supported` predicates so those packs degrade to the unfused kernels.
+- `record_layer.cpp`'s mid-chain block builds `MidChainArgs` without `ra.y`, so `mid_ada_supported` is
+  always false there and the launch is dead - harmless (8.9 selects `record_gdn`'s site, which sets
+  `ra.y`/`ra.yq`), but it is a trap for the next merge: keep the two sites in step or delete one.
+- `hc_fused_ada_read` does not validate `a.n_embd`; only `dec_draft_hcf()`'s `shape_is_flash()` guard keeps
+  it to the 2560-wide draft head. Add the width to its validity block if the draft head ever widens.
+- Upstream issue #1051 (solo decode/acceptance "regression") was retracted by its reporter: with expert
+  placement pinned and proven identical, the difference vanished. Our A/B does not have that confound -
+  the bisect probes rebuilt from the same pre-NVML tree measured the drop at `14f9e0c7` itself, and the
+  expert-hit line reads 31.6% (v0.3.1) vs 31.0% (this tree) with pcie 0% on both.
+
 ## 2026-12-04: upstream `59183ab5` (the shared continuous-batching engine, the Qwen4 shapes, 64-row windows)
 
 The 164-commit wave (merge `539e8234`) lands Flash-Next on the shared per-slot engine, the Qwen4-MoE and

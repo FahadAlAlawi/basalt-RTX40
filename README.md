@@ -104,6 +104,7 @@ The easiest way to get started is to download the latest prebuilt release.
 - A supported NVIDIA GPU listed above.
 - Windows 10 (version 1903 or later) or a compatible 64-bit Linux distribution.
 - Sufficient system RAM for the model you want to run.
+- Python 3.12 or newer for the local server.
 - NVIDIA drivers and other runtime requirements described in the [platform documentation](docs/platforms.md).
 
 Larger models generally require more system memory. Your available hardware will affect which models you can run and their performance.
