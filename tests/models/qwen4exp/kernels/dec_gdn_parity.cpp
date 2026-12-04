@@ -13,7 +13,8 @@
 // (mmvq_multi_parity's rule), activations and state random normal.
 //
 // Segmented windows (part of the default run): conv_l2, the verify recurrence, dec_gdn_rec and the commit over a
-// device table of segments (1, 2, 5 or 8 segments, mixed tokens per segment, windows past kVerifyMaxT rows) against the
+// device table of segments (1, 2, 5 or 8 segments, mixed tokens per segment, the window up to kVerifyMaxT rows; a
+// segment is one sequence's window and never takes more than kVerifySegMaxT of them) against the
 // current kernels called once per segment (bitwise) and a CPU reference (tolerance).
 //
 // Below compute capability 9.0 (no thread-block clusters, so no dec_gdn_rec_seg, and dec_gdn_rec runs as its split form)
@@ -273,6 +274,11 @@ long long cmp_b(const char* what, const void* a, const void* b, size_t n) {
 bool parity_gdnf(cudaStream_t s) {
   bool ok = true;
   for (g_gdnf = g_cluster ? 1 : 2; g_gdnf <= 3; ++g_gdnf) {
+    // mode 1 runs dec_gdn_rec, whose wide_dense instantiations take a batch window's rows; modes 2 and 3 run
+    // dec_gdn_rec_split, capped at kDecMaxT everywhere (the peer mixer's dense decode windows). The per-stage
+    // reference's gdn_step_norm_multi takes kVerifySegMaxT rows, so the ref-paired loop ends there at any width
+    const int tmax = g_gdnf == 1 ? kVerifyMaxT : kDecMaxT;
+    const int tref = kVerifySegMaxT;
     std::mt19937 rng(43);
     const int combos[5][3] = {{14, 23, 14}, {23, 21, 13}, {12, 14, 21}, {13, 12, 23}, {14, 13, 12}};
     Bufs r = make_bufs(), n = make_bufs(), w8 = make_bufs();
@@ -281,8 +287,8 @@ bool parity_gdnf(cudaStream_t s) {
         const std::vector<float> st0 = down(L.state, (size_t) S * HV * S + (size_t) C * 3);
         float* x = upload(randn((size_t) kVerifyMaxT * N, 1.f, rng));
         clear(w8, s);
-        run_gdnf(L, x, w8, kVerifyMaxT, s);
-        for (int T = 1; T <= kVerifyMaxT; ++T) {
+        run_gdnf(L, x, w8, tmax, s);
+        for (int T = 1; T <= tref; ++T) {
             clear(r, s); clear(n, s);
             run_ref(L, x, r, T, s);
             run_gdnf(L, x, n, T, s);
@@ -426,8 +432,10 @@ bool parity_seg(cudaStream_t s) {
             std::vector<int> T(nseg), keep(nseg), row0(nseg);
             int R = 0, tmax = 1;
             for (int k = 0; k < nseg; ++k) {
-                T[k] = trial == 0 ? 1 : 1 + (int) (rng() % kVerifyMaxT);
-                if (trial == 2 && k % 2) T[k] = kVerifyMaxT;
+                // a segment is one sequence's window: the engine draws at most kVerifySegMaxT rows per segment
+                // (verify.hpp solo_max_t), and gdn_step_norm_multi, the per-segment reference, exits above that
+                T[k] = trial == 0 ? 1 : 1 + (int) (rng() % kVerifySegMaxT);
+                if (trial == 2 && k % 2) T[k] = kVerifySegMaxT;
                 keep[k] = trial == 0 ? 1 : (int) (rng() % (T[k] + 1));
                 row0[k] = R;
                 R += T[k];
@@ -716,35 +724,43 @@ bool parity_wide(cudaStream_t s, bool timing) {
     }
     tree_split = false;
     CK(cudaFree(tree_parent));
-    parents.resize(StorageW);
-    parents[0] = -1;
-    for (int t = 1; t < StorageW; ++t) parents[t] = (t - 1) / 2;
-    tree_parent = upload(parents);
-    rec(L.state, 0, StorageW, h1, g1, b1, y1);
-    CK(cudaStreamSynchronize(s));
-    const auto full_y = down(y1, (size_t) StorageW * ZV);
-    const auto full_g = down(g1, (size_t) StorageW * HV), full_b = down(b1, (size_t) StorageW * HV);
-    double full_error = 0;
-    for (int t = 0; t < StorageW; ++t) {
-        std::vector<int> path;
-        for (int u = t; u >= 0; u = parents[u]) path.push_back(u);
-        std::reverse(path.begin(), path.end());
-        std::vector<float> pq, pz, pg, pb;
-        for (int u : path) {
-            pq.insert(pq.end(), qkv.begin() + (size_t) u * C, qkv.begin() + (size_t) (u + 1) * C);
-            pz.insert(pz.end(), z.begin() + (size_t) u * ZV, z.begin() + (size_t) (u + 1) * ZV);
-            pg.insert(pg.end(), full_g.begin() + (size_t) u * HV, full_g.begin() + (size_t) (u + 1) * HV);
-            pb.insert(pb.end(), full_b.begin() + (size_t) u * HV, full_b.begin() + (size_t) (u + 1) * HV);
+    // the 32-row dense tree window runs dec_gdn_rec's rec_tree32 instantiation (wide_dense: the 5120 block
+    // width, up to 32 rows), which needs thread-block clusters.  Below compute capability 9.0 the same call
+    // runs as dec_gdn_rec_split, instantiated only up to kDecMaxT rows, so it exits here; no window a
+    // sub-9.0 engine survives is that wide (the dense batch path gates itself at kDecMaxT; the dense SOLO
+    // spec window's kWindow=32 cap is an engine-side gap on these cards, not a kernel the test can pair).
+    // The wide dense geometry is still checked at kDecMaxT rows above.
+    if (g_cluster) {
+        parents.resize(StorageW);
+        parents[0] = -1;
+        for (int t = 1; t < StorageW; ++t) parents[t] = (t - 1) / 2;
+        tree_parent = upload(parents);
+        rec(L.state, 0, StorageW, h1, g1, b1, y1);
+        CK(cudaStreamSynchronize(s));
+        const auto full_y = down(y1, (size_t) StorageW * ZV);
+        const auto full_g = down(g1, (size_t) StorageW * HV), full_b = down(b1, (size_t) StorageW * HV);
+        double full_error = 0;
+        for (int t = 0; t < StorageW; ++t) {
+            std::vector<int> path;
+            for (int u = t; u >= 0; u = parents[u]) path.push_back(u);
+            std::reverse(path.begin(), path.end());
+            std::vector<float> pq, pz, pg, pb;
+            for (int u : path) {
+                pq.insert(pq.end(), qkv.begin() + (size_t) u * C, qkv.begin() + (size_t) (u + 1) * C);
+                pz.insert(pz.end(), z.begin() + (size_t) u * ZV, z.begin() + (size_t) (u + 1) * ZV);
+                pg.insert(pg.end(), full_g.begin() + (size_t) u * HV, full_g.begin() + (size_t) (u + 1) * HV);
+                pb.insert(pb.end(), full_b.begin() + (size_t) u * HV, full_b.begin() + (size_t) (u + 1) * HV);
+            }
+            const auto ref = cpu_seg(st0, pq, pz, cw, gam, pg, pb, (int) path.size());
+            full_error = std::max(full_error, max_err(full_y.data() + (size_t) t * ZV,
+                                                   ref.y.data() + (path.size() - 1) * ZV, ZV));
         }
-        const auto ref = cpu_seg(st0, pq, pz, cw, gam, pg, pb, (int) path.size());
-        full_error = std::max(full_error, max_err(full_y.data() + (size_t) t * ZV,
-                                               ref.y.data() + (path.size() - 1) * ZV, ZV));
+        std::printf("tree 32 dense geometry CPU max relative error %.9g\n", full_error);
+        ok = ok && std::isfinite(full_error) && full_error < 1e-3;
+        CK(cudaFree(tree_parent));
     }
-    std::printf("tree 32 dense geometry CPU max relative error %.9g\n", full_error);
-    ok = ok && std::isfinite(full_error) && full_error < 1e-3;
     wa = L.wa; wb = L.wb; rec_x = d_x; embed_width = N;
     CK(cudaFree(d_wa)); CK(cudaFree(d_wb)); CK(cudaFree(d_wide_x));
-    CK(cudaFree(tree_parent));
     tree_parent = nullptr;
     // a segment of W rows beside one of 5, against each alone
     {
