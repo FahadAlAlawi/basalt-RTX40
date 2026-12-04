@@ -11,6 +11,7 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "basalt/platform/compiler.hpp"
 #include "basalt/platform/file.hpp"
+#include "../meta.hpp"
 #include "context.hpp"
 #include "basalt/models/qwen4exp/decode/native_dense.hpp"
 #include "dense_i8.hpp"
@@ -93,17 +94,8 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
             const std::string prof = basalt::platform::install_root() + "/data/profiles/" + key + ".prof";
             if (!key.empty() && basalt::platform::file_size(prof, prof_bytes) && prof_bytes > 0) o.expert_profile = prof;
             else {
-                // serving runs every window through the verifier, which reads the VRAM expert tier the profile fills
-                if (o.serve)
-                    return fatal_start_error("no expert profile for " + (key.empty() ? std::string("this model") : key + " (" + prof + ")") +
-                                             ": serving fills the VRAM expert tier from one; pass --expert-profile FILE");
-                basalt::log::info("basalt generate", "no expert profile for %s", key.empty() ? "this model" : key.c_str());
-                if (o.resident_cpu_experts) {
-                    basalt::log::error("basalt generate", "expert profile not found: %s; ship data/profiles with the engine "
-                                       "(or pass --mmap-experts without --resident-experts)",
-                                       key.empty() ? "the model names no architecture or layer and expert counts" : prof.c_str());
-                    return 2;
-                }
+                basalt::log::info("basalt generate", "no expert profile for %s; using uniform round-robin initial placement",
+                                  key.empty() ? "this model" : key.c_str());
             }
         }
         if (!hc_fp8) {   // the 8-bit hyper-connection copies
@@ -275,17 +267,11 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     {
         basalt::core::ModelGeometry g0;
         try {
-            const basalt::GgufFile pack_meta(o.native_shards.front());
-            const std::string refused = geometry_from_meta(pack_meta, g0);
-            if (!refused.empty()) return fatal_start_error(o.model + ": " + refused);
-            select_shape(g0);
+            basalt::GgufFile model_gguf(o.native_shards.front());
+            g0 = basalt::models::qwen4exp::geometry_from_gguf(model_gguf);
+            basalt::core::set_active_geometry(g0);
         } catch (const std::exception& e) {
-            return fatal_start_error(o.model + ": " + e.what());
-        }
-        if (g0.dense()) {   // no experts: an empty layout, and none of the checks and the report below
-            basalt::kernels::cpu::expert_layout_none(g0.n_layers);
-            basalt::log::info("basalt generate", "dense model: %lld layers, feed-forward width %lld, no experts", (long long) g0.n_layers,
-                              (long long) g0.n_ff);
+            return fatal_start_error(std::string("reading geometry: ") + e.what());
         }
         std::vector<uint8_t> text;
         bool layout_ok = g0.dense() || (basalt::core::read_range(srcs.experts_layout, text, err) &&

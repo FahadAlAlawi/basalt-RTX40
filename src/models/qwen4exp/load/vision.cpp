@@ -131,7 +131,7 @@ int vision(Context& context) {
             return 1;
         }
         ss.ple.w.conv1d_f16 = (const uint16_t*) wc->data;
-        ss.ple.consts = ple_consts;
+        ss.ple.consts = basalt::kernels::ple_consts_from_gguf(o.native_shards.front());
         if (o.ple_delay_us > 0) ple_table.set_injected_delay_us(o.ple_delay_us);
         ss.ple.table = &ple_table;
         ss.ple.token = &ss.ple_token;

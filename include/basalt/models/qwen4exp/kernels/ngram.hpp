@@ -30,23 +30,25 @@
 
 namespace basalt::kernels {
 
-// ---- geometry, every value confirmed against Flash-Next's artifact.  Another model's widths are its own: the table's row
-// width is n_embd / 16 (the table's ne0, PleTable::head_dim), the block's widths the active shape's (ple_n_embd).
-inline constexpr int NG_N_EMBD = 2560;          // Flash-Next's n_embd
-inline constexpr int PLE_HEAD_DIM = 160;        // Flash-Next's qwen4exp.embedding_length_per_layer_input, the widest row read
+// ---- geometry, defaults for Flash-Next (2560/160); runtime getters track the loaded model (e.g. 2048/128) ----
+inline constexpr int NG_N_EMBD = 2560;          // Flash-Next default n_embd
+inline constexpr int PLE_HEAD_DIM = 160;        // Flash-Next default embedding_length_per_layer_input
 inline constexpr int NGRAM_SIZE = 3;            // qwen4exp.ple.ngram_size
 inline constexpr int HEADS_PER_NGRAM = 8;       // qwen4exp.ple.heads_per_ngram
 inline constexpr int PLE_N_HEADS = (NGRAM_SIZE - 1) * HEADS_PER_NGRAM;   // 16
 inline constexpr int PLE_CONV_KERNEL = 4;       // qwen4exp.ple.conv_kernel
 inline constexpr int32_t PLE_EOS_TOKEN_ID = 248044;
 inline constexpr int NG_HC = 4;                 // hyper_connection.count
-inline constexpr int NG_HC_DIM = NG_HC * NG_N_EMBD;                      // 10240
-/// The loaded model's widths for the PLE block (the active shape's hidden size; a PLE pack's table rows are a sixteenth of it).
-inline int ple_n_embd() { return models::qwen4exp::active_shape().embd; }
-inline int ple_hc_dim() { return NG_HC * ple_n_embd(); }
+inline constexpr int NG_HC_DIM = NG_HC * NG_N_EMBD;                      // 10240 (Flash-Next default)
 inline constexpr int NG_HIST = (PLE_CONV_KERNEL - 1) * NGRAM_SIZE;       // 9
 inline constexpr int32_t TOKEN_NULL = -1;       // LLAMA_TOKEN_NULL
 inline constexpr float NG_RMS_EPS = 1e-6f;
+
+/// Active PLE geometry for the loaded qwen4exp model (defaults to 2560 / 160).
+int ple_n_embd();
+int ple_head_dim();
+int ple_hc_dim();
+void ple_set_geometry(int n_embd, int head_dim);
 
 // The table: [160, 320001536] IQ4_NL.  ne0 = 160 is the FAST axis, so one row is 160 contiguous elements =
 // 5 blocks of 32 at 18 bytes = 90 bytes.  The head-slowest flatten then makes 16 rows exactly n_embd = 2560.
@@ -79,10 +81,8 @@ struct PleConsts {
     int32_t eos = PLE_EOS_TOKEN_ID;   ///< the id that ends a document: the history behind it is cut
 };
 PleConsts ple_artifact_consts();
-/// The constants a pack's metadata states (`qwen4exp.ple.layer_multipliers`, `ple.head_vocab_sizes`, `ple.head_offsets`, and
-/// `ple.eos_token_id` when it names one),
-/// which are the n-gram hash of that model: another config hashes into another table. Empty string on success.
-std::string ple_consts_from_meta(const GgufFile& g, PleConsts& out);
+/// Read PLE hash constants from a GGUF file (falls back to ple_artifact_consts() when keys are absent).
+PleConsts ple_consts_from_gguf(const std::string& gguf_path);
 
 /// `mixed_n = (ctx[0]*m[0]) ^ (ctx[1]*m[1]) ^ ... ^ (ctx[n-1]*m[n-1])` in uint64.
 ///
@@ -114,14 +114,7 @@ int iq4nl_code(int code);
 ///     y[j + QK4_NL/2] = d * kvalues[qs[j] >> 4];
 /// so byte j carries elements j and j+16 - NOT 2j and 2j+1, which is the natural reading and which produces
 /// a perfectly plausible embedding of the wrong 160 values.
-void iq4nl_dequant_row(const uint8_t* row, float* out160, int hd = PLE_HEAD_DIM);
-
-/// One EXL3 n-gram row (ExLlamaV3's exl3_ngram_trellis) -> 160 floats.  The row is 1 + 10 K little-endian uint16:
-/// an fp16 scale, then a tail-biting ring of 160 steps of K bits, step i in stream bits [i K, (i + 1) K), least
-/// significant bit first.  Step i's 16-bit state has its own K bits lowest and the earlier steps' above them, and
-///     out[i] = fp16(fma(1024 + S, 0x1eee, 0xc931)) * scale + bias[i],   S = bytesum(state * 0x83DCD12D mod 2^32)
-/// in float; `bias160` is the row's head's 160 values (`per_layer_token_embd.head_bias`), or null for none.
-void exl3_ring_dequant_row(const uint8_t* row, int k, const float* bias160, float* out160, int hd = PLE_HEAD_DIM);
+void iq4nl_dequant_row(const uint8_t* row, float* out, int head_dim = PLE_HEAD_DIM);
 
 /// How the table's rows are read. `Direct` is the default: 4 KiB reads from the SSD (platform::DirectFile),
 /// so the table never occupies the process's memory. `Mmap` is the earlier memory-mapped path, kept as the

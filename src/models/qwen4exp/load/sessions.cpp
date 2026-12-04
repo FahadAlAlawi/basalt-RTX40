@@ -422,22 +422,15 @@ int sessions(Context& context) {
     if (!o.mtp.empty()) {
         if (o.spec < 2) o.mtp.clear();
         if (!o.mtp.empty()) mtp.set_prompt_len((int64_t) o.tokens.size());
-        if (o.batch > 0) mtp.set_stores(o.batch, slot_cap, kv_floor > 0);   // a draft K/V per batch slot, backed with the slot's cells
-        // the draft layer is the canonical model's MTP head (all its experts) even when the target is pruned: the model's
-        // widths with the drafter's own expert count; `static` because MtpDrafter keeps a reference
+        if (o.batch > 0) mtp.set_stores(o.batch, slot_cap);   // a draft K/V per batch slot
+        // the draft layer follows the model's geometry (for pruned 2560-dim Qwen3.8 targets, the canonical 512-expert MTP head still applies);
+        // `static` because MtpDrafter keeps a reference
         static basalt::core::ModelGeometry draft_geometry;
-        draft_geometry = basalt::core::MtpDrafter::draft_geometry(basalt::core::MtpFiles::from(srcs), g);
-        // say before the load that the draft layer is short of VRAM and what leaves it room: the cache is sized
-        // before this, and a tight card can leave it nothing
-        uint64_t mtp_load_u = 0;
-        std::string perr;
-        size_t free_b = 0, total_b = 0;
-        if (basalt::core::MtpDrafter::plan_bytes(basalt::core::MtpFiles::from(srcs), draft_geometry, mtp_load_u, perr) &&
-            mtp_load_u > 0 && basalt::core::gpu_mem_info(&free_b, &total_b) == cudaSuccess &&
-            (uint64_t) free_b < mtp_load_u)
-            basalt::log::warn("basalt generate", "the draft layer's load needs %lld MiB and %lld MiB is free on this "
-                                 "card; a smaller --expert-cache or a larger --vram-reserve-mib leaves it room",
-                         (long long) (mtp_load_u >> 20), (long long) (free_b >> 20));
+        draft_geometry = g;
+        if (g.n_embd == 2560) {
+            draft_geometry.n_expert = 512;
+            draft_geometry.n_layers = 48;
+        }
         // with a layer split across GPUs the drafter stays on CUDA0 (the fastest card) and reads the last stage's
         // residual rows through a relay
         if (!o.mtp.empty() && !mtp.load(basalt::core::MtpFiles::from(srcs), draft_geometry, ss, pipe_want ? basalt::core::kMtpChainMax : o.spec, *context.reads, err, o.mtp_window)) {

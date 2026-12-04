@@ -4,6 +4,7 @@
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/core/on_device.hpp"
+#include "basalt/models/qwen4exp/decode/layout.hpp"
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
@@ -72,13 +73,15 @@ static int64_t peer_tokens(int64_t chunk, int dev) {
     return std::min<int64_t>({chunk, no_fp4 ? kPeerNoFp4Rows : kPeerSlowRows, stream_all_min() - 1});
 }
 
-uint64_t Prefill::peer_bytes(int64_t chunk, int peer_dev) {
+uint64_t Prefill::peer_bytes(int64_t chunk) {
+    sync_geometry(core::active_geometry());
     if (!mmq_plan().any) return 0;
     const int64_t Tp = peer_tokens(chunk, peer_dev);
     return PeerShare::peer_bytes(share_dims(Tp, Tp, mmq_plan()));
 }
 
 bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
+    sync_geometry(core::active_geometry());
     Impl& m = *impl_;
     if (peer == nullptr || !peer->valid()) { m.pp.reset(); return true; }
     // The peer takes the rows of the routed-only chunks (below stream_all_min()) up to kPeerSlowRows tokens

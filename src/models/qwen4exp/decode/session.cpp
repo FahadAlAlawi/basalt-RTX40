@@ -44,7 +44,7 @@ uint64_t gdn_state_floats(const ModelGeometry& g) {
 /// `NG_HIST` rows of `hc_dim` floats: the PLE conv's history, which is the ONLY PLE state that lives in the
 /// session arena.  The table and the weights are model-level and the caller owns them.
 static uint64_t ple_hist_bytes() {
-    return (uint64_t) basalt::kernels::NG_HIST * basalt::kernels::ple_hc_dim() * sizeof(float);
+    return (uint64_t) basalt::kernels::NG_HIST * (uint64_t) basalt::kernels::ple_hc_dim() * sizeof(float);
 }
 
 uint64_t session_bytes(const ModelGeometry& g, int64_t max_cells, int64_t k, int64_t layer_lo, int64_t layer_hi) {
@@ -343,7 +343,7 @@ uint64_t prompt_session_layout(const ModelGeometry& g, int64_t max_cells, int64_
 
 uint64_t prompt_session_bytes(const ModelGeometry& g, int64_t max_cells, int64_t layer_lo, int64_t layer_hi) {
     SessionState s;
-    const uint64_t n = prompt_session_layout(g, max_cells, 10, reinterpret_cast<uint8_t*>(uint64_t{1} << 20), s,
+    const uint64_t n = prompt_session_layout(g, max_cells, g.n_expert_used, reinterpret_cast<uint8_t*>(uint64_t{1} << 20), s,
                                              layer_lo, layer_hi);
     delete[] s.qsa_states;
     return align_up(n, SESSION_STATE_ALIGN) + 4096;
