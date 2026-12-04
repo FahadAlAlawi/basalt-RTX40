@@ -4,6 +4,13 @@ Qwen's first Qwen4 release, on the Qwen4-Exp architecture (`qwen4exp`, the one [
 widths. Runs on one Blackwell GPU with the same command as any model: `basalt serve PACK`. What it supports next to the others:
 [models](index.md). Rounding and quality: [precision](../precision/qwen4-35b-a3b.md).
 
+- **Ada (sm_89, this fork):** runs on one RTX 40-Series card. Serve with `--resident-experts --ple-io ram` (the
+  n-gram table stays staged in system RAM), the DFlash 2 drafter on, and the expert profile in
+  `data/profiles/qwen4exp-40x256.prof`. Measured on a 16 GB RTX 4080: ~220 tok/s decode and ~500 tok/s prompt
+  processing at 32K, and the pack needs about 42 GiB of system RAM beside the card. The width's 2048-wide fused
+  hyper-connection read and mid chain are Blackwell-only by construction, so Ada runs the unfused kernels for
+  those two paths.
+
 ## Pack
 
 One `.basalt` file (42.3 GiB, most of it the n-gram table, which is read from the SSD) converted from the official BF16
