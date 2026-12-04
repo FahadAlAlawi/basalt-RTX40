@@ -245,6 +245,59 @@ are dropped: only code reachable from a compiled kernel must compile for sm_89.
   dropped; and the model-pack ctest entries were never registered because python3 was looked up
   after them. The server does not parse `gpu_select.cpp`'s error strings.
 
+## 2026-12-04: upstream `59183ab5` (the shared continuous-batching engine, the Qwen4 shapes, 64-row windows)
+
+The 164-commit wave (merge `539e8234`) lands Flash-Next on the shared per-slot engine, the Qwen4-MoE and
+Qwen4-35B-A3B shapes in `qwen4exp`, the deepseek41 64-row batch windows (+38-52% solo long-prompt prefill,
+#1190), and the serve-compat fixes (405-with-Allow, 501 family refusals, the checkpoint-pool RAM cap #990,
+NVML free-memory under WDDM #04702735, overlapped Windows read fds #9a211fd0). On 8.9 this needed:
+
+- **Qwen4-35B-A3B ships without an expert profile**: with no `data/profiles/qwen4exp-40x256.prof` the resident
+  start refuses (`expert profile not found`, qfn_run.cpp) and the mmap start refuses too - the verify window
+  requires the profile-filled VRAM tier (`lifecycle.cpp:155`). The fork bootstraps: a neutral 700-pair ranking
+  (the format `read_expert_profile` checks: shape, ranges, n_ranked <= want) unlocks the resident start, the
+  adaptive tier (defaults `--adapt-every 4 --adapt-swaps 96`; `--expert-profile-save` is skipped when the swap
+  tier is off, tiers.cpp:633) learns the real routing from served traffic, and the QUIT-time
+  `save_profile("exit")` writes the full ranked 10,240-pair file the releases now ship. `--ple-io ram` keeps the
+  20.3 GiB n-gram table THP-staged in RAM (it is a lookup, not per-token FFN): a 16 GiB card runs the whole
+  45.4 GiB pack at ~50 tok/s with the drafter on.
+- **Two upstream engine defects this wave exposed on 8.9, fixed here first:**
+  - `9a0d6dc9` gave the fused indexer append a rotary offset indexed by the window's local row, but
+    `kv_post_seg_kernel` offsets `idx_raw` and `steps` by `sg.first` and not `pos_k`: every segment past the
+    first rotates its pooled block keys by another sequence's positions (qsa_seg_parity's `pooled: 64 differ`
+    is exactly the ROT-wide lane set). Fixed by offsetting `pos_k` with the same stride (`d90a6b59`). Solo
+    windows are unaffected, so a single-session gate cannot see it.
+  - `67fca04f` raised the dense `kWindow` to 32 for the cluster `rec_tree32` width; below compute capability
+    9.0 `dec_gdn_rec` delegates to the split form, instantiated up to `kDecMaxT` 16, and its guard exits:
+    a dense pack served with `--spec 17..32` died at the first window. `window_cap()` (dense/internal.hpp)
+    clamps `max_window` and the tree's own clamp to `kDecMaxT` when `dec_gdnf_mode() == 0` (`ae3b3d5d`).
+- **Tests that followed the wave (not the other way round)**: `dec_gdn_parity` gdnf modes and the segmented
+  draws take `kDecMaxT`/`kVerifySegMaxT` - the per-stage reference exits past 8 rows - and the 32-row dense
+  tree block is gated to clusters (`d59e231b`); `native_grouped_parity --glue` sweeps `kVerifyDmMaxT` 12, the
+  device-planned window `14f9e0c7` introduced without updating the sweep (T 13 overran the pool-sized buffers
+  into `cudaMemset`, `f0d293f8`); `window_gemm_parity` bounds the BF16 vec8 `norm_pack` (its 8-warp contiguous
+  uint4 sum lands 1 ULP from the 16-warp stride reference; frozen rel 1e-6 / 8 packed flips, the scalar
+  fallback and the fp32 rows keep their bit freezes, `a5dbb7ed`); `hc_fused_ada_parity` names the router's
+  generalization to `native_router_multi` (`ea4b31db`).
+- **Known regression, held from shipping (bisected, unfixed)**: `14f9e0c7` (Flash-Next on the shared
+  continuous-batching engine, #1216) cut solo-serve decode on sm_89 from ~95-106 to ~75-83 tok/s on the
+  Flash-Next packs (UD, Swift) - same machine A/B against the v0.3.1 release binary. The old solo request path
+  (`qfn_decode/qfn_request/slot_session`) is DELETED, so no flag restores it: the first request is near-parity
+  (dl 3.9) and continuations collapse (dl 3.0, acceptance 93->70) through the prompt-cache/QsaSeg restore path
+  - the same segment-table family as the `pos_k` fix above; verify capture also grew 88 -> 167.5 MiB. Per-window
+  cost is up ~40% at equal depth, and spec=1 (no drafting) is still 64.3 -> 55.8: the floor moved, not just the
+  drafter. Worktree probes (mkmerge two-pass reconstruction, calibrated byte-exact against `539e8234`) exonerate
+  every later suspect (P30 == P44 == tip): SpecPolicy arms are inert for one slot. A targeted fork patch to the
+  continuation path is the proposed next step; the release holds until it lands or the cost is accepted.
+- **Gate**: the 64-row windows move the served bits by design (the wave's own precedent, ADA_STATUS
+  "changed the bits by design"): all 3,060 rows align chunk-for-token with the frozen `gate_062_exact` but
+  differ in the value columns, and quality moves the right way (PPL 1.9853 -> 1.9705, top-1 87.09 -> 87.22,
+  ln(PPL/base) 0.1066 -> 0.0991). New reference: `gate/gate_59183ab5_exact/rows.tsv`.
+- **CI**: `ernie55` (the wave's new `all`-list member, never built in this fork's trees) compiles for 89 in a
+  probe tree, 159/159 targets, zero sm_90+ intrinsic hits; the merge's trap stubs (`rec_tree32_kernel`
+  joining `REC_CLUSTER_DIMS`, `SEL_CLUSTER 0`, `HC_SM90_ONLY`) are unchanged from the fork's own pattern;
+  `kv8_out.txt` (a debug dump that rode in) is removed and the stale Spark/`120;89` CI comments corrected.
+
 ## Current state
 
 - The suite on one Ada card passes: CPU 123/123, GPU 177/177 (the skips are missing packs, two-card rigs and the
