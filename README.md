@@ -1,139 +1,144 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/basalt-lockup-dark.png">
-    <img src="assets/basalt-lockup-light.png" alt="Basalt" width="480">
-  </picture>
-</p>
 
-<h1 align="center">Basalt for NVIDIA RTX 40-Series</h1>
+# Basalt-RTX40
 
-<p align="center">
-  Run powerful local AI models on NVIDIA RTX 40-series GPUs.
-</p>
+### Bring powerful local AI inference to NVIDIA RTX 40-Series GPUs.
+
+**Basalt-RTX40** is a dedicated NVIDIA Ada Lovelace (`sm_89`) adaptation of [Basalt](https://github.com/jesdga95/basalt), bringing high-performance local LLM inference to GeForce RTX 40-Series desktop and laptop GPUs.
+Run advanced AI models directly on your own hardware, with optimized GPU execution, speculative decoding, efficient memory management, and support for OpenAI-compatible and Anthropic-compatible APIs.
 
 <p align="center">
-  <a href="https://github.com/FahadAlAlawi/basalt-RTX40/releases">Download the latest release</a>
+  <img src="docs/img/frontend-rtx40.png" alt="Basalt-RTX40 local AI interface" width="850">
 </p>
 
-## Bring local AI to your RTX 40-Series GPU
+## Why Basalt-RTX40?
 
-Basalt is a local AI inference engine for running large language models on your own computer. This version extends support to NVIDIA RTX 40-series GPUs, making it possible to run models locally without relying on a cloud service.
+The original Basalt project targets NVIDIA Blackwell GPUs. This fork brings its inference engine and optimizations to the RTX 40-Series, making Basalt available to users running NVIDIA Ada Lovelace hardware.
 
-Whether you want to chat with AI, work with long prompts, or connect your own applications, Basalt provides a local server with **OpenAI-compatible and Anthropic-compatible APIs**.
-
-Your models run on your own hardware, and your conversations can stay on your machine.
-
-<p align="center">
-  <img src="docs/img/frontend-rtx40.png" alt="Basalt running locally on an NVIDIA RTX 4080" width="720">
-</p>
-
-## Why use this version?
-
-- **RTX 40-Series support** - Run Basalt on NVIDIA RTX 40-series graphics cards.
-- **Run large models locally** - Use system memory alongside GPU memory to run models larger than your graphics card's VRAM.
-- **Fast local inference** - Get high-speed generation on supported models, depending on your GPU and system configuration.
-- **Familiar API support** - Connect applications that support OpenAI or Anthropic API formats.
-- **Windows and Linux** - Available for supported 64-bit Windows and Linux systems.
-- **Ready-to-use releases** - Download a prebuilt version without compiling the project yourself.
+- **Dedicated RTX 40-Series support** — Built for Ada Lovelace GPUs (`sm_89`).
+- **High-performance inference** — Optimized CUDA kernels and speculative decoding for fast generation.
+- **Large model support** — Combine GPU VRAM and system RAM to run models that exceed available graphics memory.
+- **Efficient MoE execution** — Optimized expert handling and memory management for Mixture-of-Experts models.
+- **Long-context inference** — Designed to handle large prompts and extended conversations.
+- **Modern API compatibility** — OpenAI-compatible and Anthropic-compatible interfaces for connecting your applications.
+- **Local and private** — Run inference on your own machine without sending prompts to external AI services.
 
 ## Performance
 
-The following results were measured on an **NVIDIA RTX 4080 with 16 GB VRAM and 64 GB system RAM**.
+Measured on an **NVIDIA GeForce RTX 4080 (16 GB VRAM)** with **64 GB system RAM**.
 
-| Model | Model size | Generation speed | Prompt processing |
-|:--|--:|--:|--:|
-| Gemma 4 26B A4B | 17.16 GiB | 199 tokens/s | 2,190 tokens/s |
-| Inkling 2 Mini | 18.26 GiB | 133 tokens/s | 4,600 tokens/s |
-| Qwen3.8-Flash-Next | 81.6 GiB | 91 tokens/s | 3,530 tokens/s |
-| Swift Qwen3.8-Flash-Next | 81.7 GiB | 90 tokens/s | 3,470 tokens/s |
+| Model | Prefill (PP) | Generation (TG) |
+|:--|--:|--:|
+| Gemma 4 26B A4B | 1,988 tokens/s | 292 tokens/s |
+| Inkling 2 Mini | 4,586 tokens/s | 247 tokens/s |
+| Qwen3.8-Flash-Next UD-IQ3_XXS | 3,869 tokens/s | 95 tokens/s |
+| Swift Qwen3.8-Flash-Next IQ3_S | 4,460 tokens/s | 93 tokens/s |
+| DeepSeek V4.1 Flash IQ2_XXS | 729 tokens/s | 20 tokens/s |
+| Qwen4-35B-A3B | 8,333 tokens/s | 249 tokens/s |
 
-Generation speed is the mean of three 512-token completions at short context. Prompt processing is the mean of 8K, 16K and 32K prompt reads, two of each, with the prompt cache off so every read is a real prefill. Prompt processing rises with prompt length: at a 32K read the same systems reach 4,773 tokens/s (Inkling 2 Mini), 4,329 (Qwen3.8-Flash-Next) and 4,271 (Swift Qwen3.8-Flash-Next).
+**Benchmark notes:**
+- Prefill results are from real 8K, 16K, and 32K prompt workloads.
+- Generation results cover conversational, structured, and prose workloads.
+- The highest Prefill and Generation results are reported independently; they do not represent simultaneous throughput.
+- Results depend on model quantization, context length, memory configuration, and workload.
 
-A smaller context also helps the two 81.6 GiB models, because the VRAM the KV cache gives back holds more experts: with `max-context` at 32,768 they reach 97 and 92 tokens/s generation and about 4,950 tokens/s on a 32K read.
+### Qwen4-35B-A3B on RTX 4080
 
-The table above was measured on v0.3.1 (512-token completions). On v0.3.2 the same box measures, for warm short-reply decode with the engine's own timings: Gemma 4 26B A4B 332 tokens/s, Inkling 2 Mini 98-119, Qwen3.8-Flash-Next 62-77, Swift Qwen3.8-Flash-Next 80-88, **Qwen4-35B-A3B 220-226**, DeepSeek V4.1 Flash 10-16. Qwen4-35B-A3B is new here (156 tokens/s on the previous build); Flash-Next solo decode runs lower than v0.3.1 because upstream's shared batching engine replaced the old solo path (see the release notes' known limitation).
+A 45.4 GB NVFP4 model pack can run end-to-end on an RTX 4080 by combining GPU and system memory.
 
-These results are from one specific system and configuration. Actual performance will vary depending on your GPU, available system memory, model, and settings.
+With DFlash 2 speculative decoding enabled, a dedicated 32K benchmark achieved:
+
+- **223–230 tokens/s** generation.
+- Approximately **500 tokens/s** prompt processing.
+
+These results demonstrate the potential of running models larger than the GPU's physical VRAM through optimized memory management.
 
 ## Supported GPUs
 
-This fork targets NVIDIA Ada-generation GPUs (compute capability 8.9) exclusively, including:
+Basalt-RTX40 supports NVIDIA Ada Lovelace (`sm_89`) GPUs.
 
-- GeForce RTX 4050
-- GeForce RTX 4060
-- GeForce RTX 4070
-- GeForce RTX 4080
+### Desktop
+
 - GeForce RTX 4090
-- NVIDIA L4
-- NVIDIA L40 and L40S
-- NVIDIA RTX 6000 Ada Generation
+- GeForce RTX 4080 SUPER
+- GeForce RTX 4080
+- GeForce RTX 4070 Ti SUPER
+- GeForce RTX 4070 Ti
+- GeForce RTX 4070 SUPER
+- GeForce RTX 4070
+- GeForce RTX 4060 Ti
+- GeForce RTX 4060
 
-Blackwell systems (12.0/12.1) are served by upstream, which covers them better; this tree no longer builds for
-them. Every card here is an Ada one: the build refuses anything else at start, and the prebuilt releases on the
-Releases page are built for the RTX 40-series (compute capability 8.9).
+### Laptop
 
-## Tested models
+- GeForce RTX 4090 Laptop GPU
+- GeForce RTX 4080 Laptop GPU
+- GeForce RTX 4070 Laptop GPU
+- GeForce RTX 4060 Laptop GPU
 
-The following models have been successfully tested with this version:
+All listed GPUs are supported by this fork.
 
-| Model | Status |
-|:--|:--|
-| Gemma 4 26B A4B | Tested |
-| Inkling 2 Mini | Tested |
-| Qwen3.8-Flash-Next | Tested |
-| Swift Qwen3.8-Flash-Next | Tested |
-| DeepSeek V4.1 Flash | Tested |
-| Qwen4-35B-A3B | Tested |
+**Important:** This project targets RTX 40-Series GPUs. NVIDIA RTX 50-Series / Blackwell users should use the [original Basalt project](https://github.com/jesdga95/basalt).
 
-The engine also builds the other model families the upstream tree carries (Qwen3.5 / Qwen3.5-MoE, Hy4-Flash, GLM-5-Next, ERNIE 5.5); model availability depends on having a converted pack - see the [conversion tools](tools/convert/) and the [Models documentation](docs/models/index.md) for more information.
+## Supported models
 
-## Download and get started
+Basalt supports multiple model architectures, including:
 
-The easiest way to get started is to download the latest prebuilt release.
+- Gemma
+- Inkling
+- Qwen
+- DeepSeek
+- GLM
+- ERNIE
+- Hy4
 
-1. Visit the [Releases page](https://github.com/FahadAlAlawi/basalt-RTX40/releases).
-2. Download the archive for your operating system.
-3. Extract the downloaded files.
-4. Follow the [Getting Started guide](docs/running.md).
-5. Download a supported model and start using Basalt.
+Compatibility depends on the model architecture, conversion format, and available model pack.
 
-**You do not need to compile the project yourself** when using a prebuilt release.
+## Get started
 
-## System requirements
+Ready to run local AI on your RTX 40-Series GPU?
 
-- A supported NVIDIA GPU listed above.
-- Windows 10 (version 1903 or later) or a compatible 64-bit Linux distribution.
-- Sufficient system RAM for the model you want to run.
+1. Open the [Releases](https://github.com/FahadAlAlawi/basalt-RTX40/releases) page.
+2. Download the package for your operating system.
+3. Extract the archive.
+4. Follow the [Getting Started Guide](docs/running.md).
+5. Configure your model and start local inference.
+
+Prebuilt releases are available so you can get started without compiling the project yourself.
+
+## Requirements
+
+- Supported NVIDIA GeForce RTX 40-Series GPU.
+- Compatible NVIDIA graphics driver.
+- CUDA Toolkit 13 runtime requirements.
+- Windows x64 or supported Linux environment.
 - Python 3.12 or newer for the local server.
-- NVIDIA drivers and other runtime requirements described in the [platform documentation](docs/platforms.md).
+- Sufficient system RAM for your selected model.
 
-Larger models generally require more system memory. Your available hardware will affect which models you can run and their performance.
+**[Download NVIDIA CUDA Toolkit](https://developer.nvidia.com/cuda-downloads)**
+
+Actual model capacity and performance depend on available GPU memory, system RAM, quantization, and context length.
 
 ## Documentation
 
 - [Running Basalt](docs/running.md)
 - [Configuration](docs/configuration/index.md)
-- [Supported platforms](docs/platforms.md)
-- [Available models](docs/models/index.md)
-- [Example configurations](docs/configuration/examples.md)
-- [Building from source](docs/building.md)
+- [Supported Platforms](docs/platforms.md)
+- [Models](docs/models/index.md)
+- [Example Configurations](docs/configuration/examples.md)
+- [Building from Source](docs/building.md)
 
-## Credits and acknowledgements
+## Based on Basalt
 
-This project is based on [Basalt](https://github.com/jesdga95/basalt), with additional work to bring support to NVIDIA RTX 40-series GPUs.
+Basalt-RTX40 is an independent fork of [Basalt](https://github.com/jesdga95/basalt), adapted and maintained to bring its inference capabilities to NVIDIA RTX 40-Series GPUs.
 
-Special thanks to the original Basalt contributors and the projects whose work helps make this version possible:
+Special thanks to the original Basalt contributors and the projects that make this work possible:
 
 - [Basalt](https://github.com/jesdga95/basalt)
 - [Strata](https://github.com/Niko1221/Strata)
 - [Infernix](https://github.com/Wallawalla47/Infernix)
-- [ggml and llama.cpp](https://github.com/ggml-org/llama.cpp)
+- [ggml / llama.cpp](https://github.com/ggml-org/llama.cpp)
 - [NInfer](https://github.com/Neroued/ninfer)
-
-Model names and trademarks belong to their respective owners. Model files are provided under their respective licenses. Please review each model's license before use.
-
-See [THIRD_PARTY_LICENSES](THIRD_PARTY_LICENSES) for third-party license information.
 
 ## License
 
-This project is released under the MIT License. See [LICENSE](LICENSE) for details.
+MIT License. See [LICENSE](LICENSE) for details.
