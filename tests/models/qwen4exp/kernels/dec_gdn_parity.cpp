@@ -277,8 +277,6 @@ bool parity_gdnf(cudaStream_t s) {
     // mode 1 runs dec_gdn_rec, whose wide_dense instantiations take a batch window's rows; modes 2 and 3 run
     // dec_gdn_rec_split, capped at kDecMaxT everywhere (the peer mixer's dense decode windows). The per-stage
     // reference's gdn_step_norm_multi takes kVerifySegMaxT rows, so the ref-paired loop ends there at any width
-    const int tmax = g_gdnf == 1 ? kVerifyMaxT : kDecMaxT;
-    const int tref = kVerifySegMaxT;
     std::mt19937 rng(43);
     const int combos[5][3] = {{14, 23, 14}, {23, 21, 13}, {12, 14, 21}, {13, 12, 23}, {14, 13, 12}};
     Bufs r = make_bufs(), n = make_bufs(), w8 = make_bufs();
@@ -287,8 +285,8 @@ bool parity_gdnf(cudaStream_t s) {
         const std::vector<float> st0 = down(L.state, (size_t) S * HV * S + (size_t) C * 3);
         float* x = upload(randn((size_t) kVerifyMaxT * N, 1.f, rng));
         clear(w8, s);
-        run_gdnf(L, x, w8, tmax, s);
-        for (int T = 1; T <= tref; ++T) {
+        run_gdnf(L, x, w8, kVerifySegMaxT, s);
+        for (int T = 1; T <= kVerifySegMaxT; ++T) {
             clear(r, s); clear(n, s);
             run_ref(L, x, r, T, s);
             run_gdnf(L, x, n, T, s);

@@ -341,11 +341,7 @@ __global__ void __launch_bounds__(THREADS) kv_post_seg_kernel(QsaDecKvPost a, Qs
     a.tail_snap = a.tail_snap != nullptr ? sl.tail_snap : nullptr;
     a.idx_raw += (size_t) sg.first * ID;
     a.steps += (size_t) sg.first * kStepCount;
-    // rope_off indexes a.pos_k by the append's local row t (like steps and idx_raw), so the segment's rows need
-    // the same offset: without it every segment after the first reads other rows' rotary positions and rotates
-    // its pooled block keys by the wrong angle
-    if (a.pos_k != nullptr)
-        a.pos_k += (size_t) sg.first * (a.pos_stride > 0 ? a.pos_stride : n_kv);
+    if (a.pos_k != nullptr) a.pos_k += (size_t) sg.first * (a.pos_stride > 0 ? a.pos_stride : n_kv);   // its rows' rotary offsets
     kv_post_dev<TAB, KV8>(a, sg.len, n_kv, page_size, ra, sg.len * n_kv);
 }
 
