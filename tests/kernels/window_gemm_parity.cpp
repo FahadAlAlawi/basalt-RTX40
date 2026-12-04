@@ -421,8 +421,17 @@ void parity_packs() {
         wg::norm_pack(d_x16, d_w, 1e-6f, K, R, a2, d_xn2, nullptr);
         const auto c1 = down((const uint8_t*) a1, wg::act_bytes(K)), c2 = down((const uint8_t*) a2, wg::act_bytes(K));
         const auto m1 = down(d_xn, (size_t) R * K), m2 = down(d_xn2, (size_t) R * K);
-        const bool ok16 = c1 == c2 && std::memcmp(m1.data(), m2.data(), m1.size() * 4) == 0;
-        std::printf("%-24s norm_pack (BF16 rows) == rms_norm_rows + pack: %s\n", "packs", ok16 ? "yes" : "NO  FAIL");
+        // norm_pack_bf16_vec8_kernel (upstream 67fca04f) accumulates ss over 8 warps of contiguous uint4 chunks while
+        // rms_norm_rows_bf16_kernel strides 512 threads over 16: the order differs, so ss lands ~1 fp32 ULP apart,
+        // every xn moves <= 2 ULP and a few packed bf16 rows take one step. The scalar fallback stays bit-for-bit
+        // (checked below) and the fp32-rows check above keeps its freeze; the vec8 predicate is bound, frozen here.
+        size_t flips = 0; double mrel = 0.0;
+        for (size_t i = 0; i < m1.size(); ++i)
+            mrel = std::max(mrel, (double)std::fabs(m2[i] - m1[i]) / ((double)std::fabs(m1[i]) + 1e-30));
+        for (size_t i = 0; i + 1 < c1.size(); i += 2) flips += (c1[i] != c2[i] || c1[i + 1] != c2[i + 1]);
+        const bool ok16 = mrel <= 1e-6 && flips <= 8;   // frozen at this box's measured max (rel 3.25e-07, 2 flips) + headroom
+        std::printf("%-24s norm_pack (BF16 rows) bound: rel %.2e, %zu packed values differ: %s\n", "packs", mrel, flips,
+                    ok16 ? "yes" : "NO  FAIL");
         if (!ok16) ++fails;
         cudaFree(d_x16);
     }
