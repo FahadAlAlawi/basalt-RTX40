@@ -56,8 +56,8 @@ bool Verifier::WindowRecorder::head() {
                     head_q8 = true;
                 }
                 hc_fused_read(h, cs);
-            } else if (!v_.prof_on_ && !v_.batch_rec_ && !ple_open && !lz_open && !l2a_open && hc_read_ada_supported(fa, T)) {
-                hc_read_ada(fa, T, cs);
+            } else if (!v_.prof_on_ && !v_.batch_rec_ && !ple_open && !lz_open && !l2a_open && hc_read_ada_supported(fa.data(), T)) {
+                hc_read_ada(fa.data(), T, cs);
             } else {
                 fused_gr_read_multi(fa.data(), T, v_.xn_, cs);
             }
