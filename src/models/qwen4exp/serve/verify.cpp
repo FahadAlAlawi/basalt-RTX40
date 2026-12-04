@@ -163,9 +163,16 @@ int QfnEngine::init_verify() {
     for (const auto& xpe : xpeers)
         if (xpe->valid()) ver.add_peer(xpe.get());
     ver.set_cpu_warm(drive.d.pool, drive.d.src);
+<<<<<<< HEAD
     if (!ver.init(wt, g, ss, vh, native_head.loaded() ? &native_head : nullptr, basalt::models::qwen4exp::window_rows(o), err) ||
         (mtp_on && !mtp.bind(wt, multi_gpu ? &mtp_head : &native_head, ver.final_R_all(), err)) ||
         (df_on && !dflash2.bind(&native_head, n_vocab, err))) {
+=======
+    ver.set_dflash2(dflash2_on ? &dflash2 : nullptr);
+    sp.set_dflash2(dflash2_on ? &dflash2 : nullptr);
+    if (!ver.init(wt, g, ss, vh, native_head.loaded() ? &native_head : nullptr, std::max({o.spec, o.batch, 2}), err) ||
+        (mtp_on && !mtp.bind(wt, multi_gpu ? &mtp_head : &native_head, ver.final_R_all(), err))) {
+>>>>>>> acff6e580 (qwen4exp: add DFlash2 block-diffusion drafter and converter)
         basalt::log::error("basalt serve", "%s", err.c_str());
         return 1;
     }
@@ -211,6 +218,7 @@ int QfnEngine::capture_windows() {
     }
     S = o.spec;
     S_mtp = o.mtp_max_t > 0 ? std::min(o.mtp_max_t, S) : S;   // the MTP's windows; suffixes go up to S
+    if (dflash2_on) S_mtp = std::min(S_mtp, dflash2.block_size());
     if (mtp_on && (pipe_want || S_mtp < S)) mtp.set_max_drafts((pipe_on ? basalt::core::kMtpChainMax : S_mtp) - 1);
     if (mtp_on && !mtp.prewarm(err)) {
         basalt::log::error("basalt serve", "capturing the draft graphs failed: %s", err.c_str());

@@ -1730,6 +1730,7 @@ def main():
         add_dense_i8(a)
         return
     if a.into or a.roll_back or a.undo_dir:
+<<<<<<< HEAD
         if not a.into or not a.undo_dir or bool(a.dspark) + bool(a.dfly) + bool(a.drafter) + a.roll_back != 1 or a.out or a.gguf or a.sections_from or a.checkpoint or a.requant_dense_q6k or a.dflash2:
             ap.error("--into takes --undo-dir and one of --dspark, --dfly, --drafter or --roll-back, and nothing else")
         if a.drafter:
@@ -1738,6 +1739,20 @@ def main():
         elif a.dfly:
             from dfly_attach import add_dfly
             add_dfly(a, source_record)
+=======
+        if not a.into or not a.undo_dir or bool(a.dspark) + bool(a.dfly) + bool(a.mtp_gguf) + bool(a.mmproj) + bool(a.dflash2) + a.roll_back != 1 or a.out or a.gguf or a.sections_from or a.checkpoint or a.requant_dense_q6k:
+            ap.error("--into takes --undo-dir and one of --dspark, --dfly, --mtp-gguf, --mmproj, --dflash2 or --roll-back, and nothing else")
+        if a.dfly:
+            from dfly_attach import add_dfly
+            add_dfly(a, source_record)
+        elif a.mtp_gguf:
+            add_mtp_gguf(a)
+        elif a.mmproj:
+            add_vision_mmproj(a)
+        elif a.dflash2:
+            from dflash2_qwen4 import add_dflash2_qwen4
+            add_dflash2_qwen4(a, die)
+>>>>>>> acff6e580 (qwen4exp: add DFlash2 block-diffusion drafter and converter)
         else:
             add_dspark(a)
         return

@@ -16,6 +16,7 @@
 namespace basalt::core {
 class ModelFile;
 class MtpDrafter;
+class QfnDflash2;
 }  // namespace basalt::core
 namespace basalt::kernels { class PleTable; }
 namespace basalt::kernels::cpu { class ExpertPool; }
@@ -70,6 +71,8 @@ struct Context {
     basalt::core::Dflash2Drafter& dflash2;   ///< the block drafter, in place of the MTP (df_on)
     const bool& df_on;
     const basalt::core::QsaState* const& mtp_kv;
+    basalt::core::QfnDflash2& dflash2;
+    const bool& dflash2_on;
     const int64_t& n_vocab;
     std::optional<basalt::program::grammar::PackVocab>& grammar_vocab;
     basalt::core::NativeHead& native_head;

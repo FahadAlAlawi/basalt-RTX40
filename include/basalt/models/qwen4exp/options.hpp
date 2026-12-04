@@ -93,8 +93,14 @@ struct Options : CommonOptions {
     int spec_corrupt = 0;         // --spec-corrupt N > 0 replaces every Nth draft with a wrong token
     /// Names the model's draft layer when it has one (the file); empty means no drafter.
     std::string mtp;
+<<<<<<< HEAD
     std::string dflash2;          ///< the pack whose `dflash2` section is the drafter (set instead of `mtp`)
     std::string drafter;          ///< --drafter: mtp or dflash2 (empty: the block drafter when the pack has one and runs on one card)
+=======
+    /// Drafter selection: auto (prefer dflash2 when present on single GPU, else mtp), dflash2, or mtp.
+    std::string drafter = "auto";
+    bool dflash2 = false;
+>>>>>>> acff6e580 (qwen4exp: add DFlash2 block-diffusion drafter and converter)
     int64_t mtp_window = 32768;   ///< the draft layer attends to the last N cells (0 = every cell)
     /// The finite draft window with the prompt split's 64-cell slack; zero when there is no finite window.
     int64_t prompt_split_finite_draft_rows() const {

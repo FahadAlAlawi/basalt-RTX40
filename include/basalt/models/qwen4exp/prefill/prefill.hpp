@@ -43,7 +43,7 @@ struct PrefillStats {
 };
 
 }  // namespace basalt::prefill
-namespace basalt::core { class MtpDrafter; }
+namespace basalt::core { class MtpDrafter; class QfnDflash2; }
 namespace basalt::prefill {
 
 class Prefill {
@@ -76,6 +76,7 @@ public:
     /// The next runs read their first chunk with at most `tokens` tokens (0: every chunk is `chunk()` long), so the
     /// rows it waits for before layer 1 are few; the chunks after it are `chunk()` long.
     void set_head_chunk(int64_t tokens) { head_chunk_ = tokens; }
+<<<<<<< HEAD
     /// The block drafter's taps: when a chunk completes layer l (one of `layers`, slot k), the mean of the streams of its
     /// last min(T, rows) rows goes to taps + r * ld + k * n_embd (r from 0); on_chunk reads them.  Null: none.
     void set_dflash2_taps(float* taps, int64_t ld, int64_t rows, std::vector<int> layers) {
@@ -86,6 +87,9 @@ public:
     }
     /// The rows of a chunk of T the taps hold (its last ones).
     int64_t dflash2_tap_rows(int64_t T) const { return df_taps_ != nullptr ? std::min(T, df_rows_) : 0; }
+=======
+    void set_dflash2(core::QfnDflash2* d) { dflash2_ = d; }
+>>>>>>> acff6e580 (qwen4exp: add DFlash2 block-diffusion drafter and converter)
     /// Points the prompt path at another session's state (a view of `ss` with a batch slot's state fields) for the
     /// next runs; the buffers and the layer range stay.
     void set_session(core::SessionState& ss);
@@ -223,6 +227,7 @@ private:
     bool drain_pipeline(std::string& err);
 
     kernels::cpu::ExpertPool* cpu_pool_ = nullptr;
+    core::QfnDflash2* dflash2_ = nullptr;
     int64_t stage_lb_ = 0, stage_le_ = -1;
     int64_t head_chunk_ = 0;
     float* df_taps_ = nullptr;   ///< set_dflash2_taps
