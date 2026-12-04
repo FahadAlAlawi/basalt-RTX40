@@ -51,6 +51,8 @@ Generation speed is the mean of three 512-token completions at short context. Pr
 
 A smaller context also helps the two 81.6 GiB models, because the VRAM the KV cache gives back holds more experts: with `max-context` at 32,768 they reach 97 and 92 tokens/s generation and about 4,950 tokens/s on a 32K read.
 
+The table above was measured on v0.3.1 (512-token completions). On v0.3.2 the same box measures, for warm short-reply decode with the engine's own timings: Gemma 4 26B A4B 332 tokens/s, Inkling 2 Mini 98-119, Qwen3.8-Flash-Next 62-77, Swift Qwen3.8-Flash-Next 80-88, **Qwen4-35B-A3B 220-226**, DeepSeek V4.1 Flash 10-16. Qwen4-35B-A3B is new here (156 tokens/s on the previous build); Flash-Next solo decode runs lower than v0.3.1 because upstream's shared batching engine replaced the old solo path (see the release notes' known limitation).
+
 These results are from one specific system and configuration. Actual performance will vary depending on your GPU, available system memory, model, and settings.
 
 ## Supported GPUs
