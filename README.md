@@ -81,7 +81,7 @@ The following models have been successfully tested with this version:
 | Qwen3.8-Flash-Next | Tested |
 | Swift Qwen3.8-Flash-Next | Tested |
 | DeepSeek V4.1 Flash | Tested |
-| Qwen4-35B-A3B | Tested (experimental - the shape is new upstream and not yet validated by its authors on real weights) |
+| Qwen4-35B-A3B | Tested |
 
 The engine also builds the other model families the upstream tree carries (Qwen3.5 / Qwen3.5-MoE, Hy4-Flash, GLM-5-Next, ERNIE 5.5); model availability depends on having a converted pack - see the [conversion tools](tools/convert/) and the [Models documentation](docs/models/index.md) for more information.
 

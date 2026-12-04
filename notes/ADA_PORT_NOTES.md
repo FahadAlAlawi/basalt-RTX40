@@ -245,6 +245,47 @@ are dropped: only code reachable from a compiled kernel must compile for sm_89.
   dropped; and the model-pack ctest entries were never registered because python3 was looked up
   after them. The server does not parse `gpu_select.cpp`'s error strings.
 
+## 2026-12-05: upstream `ecbc548c` (Qwen4-35B-A3B first class, DFlash 2, `--parallel` retired)
+
+The second wave on top of the shared engine: 122 commits, merged as `831583f1`. What each side needed:
+
+- **Qwen4-35B-A3B is now an upstream model**, not a shape that happens to build: the pack carries its
+  tokenizer and chat protocol, the wide-window kernels (NVFP4 expert rows at 2048 x 512, the fused hc read
+  and the GDN mid chain at 2048 wide, QSA prompt kernels two int8 blocks an SM), and upstream ships the
+  expert profile it learned on a 16 GB card (`c1f0fa1d`) - the same slot this fork's profile took, so the
+  merge takes upstream's file (it conflicted as an add/add and theirs won the resolution; ours was a local
+  bootstrap with the same ranking). DFlash 2 is the default drafter on one card (`08b705d5`), attachable
+  with `--drafter dflash2` on any pack whose converter wrote the section.
+- **`--parallel`, `--batch` and `--slots` are gone** (`5a9e46bd`, `3e33b2c7`): slots come from the KV pool,
+  `--max-running` is the one setting. A config that still carries `"parallel"` in a model entry now fails
+  at start with `--parallel is not an engine flag` - all fourteen configs here were migrated. `--min-free-vram-mib`
+  stays a model/engine setting (it is NOT a server setting; the serve layer says so).
+- **The clusters in `hc8_gr.cu`**: upstream's `6fac3ccd` rewrote the 8-bit hc read around CTA clusters
+  (`cooperative_groups::cluster_group`, `__cluster_dims__`) - they do not exist below compute capability
+  9.0 and the file does not compile at `-arch=89`. The public API is unchanged, so this fork keeps ITS
+  previous implementation of the file (the fork's Ada kernel is the live path on 8.9 anyway; hc8_gr is the
+  bit-equal reference and fallback). Re-take upstream's file when the fork ever builds for sm_90+.
+- **`FusedGrArgs` arrays became `std::vector`** in `record_head.cpp` / `record_layer.cpp`: the fork's
+  `hc_read_ada(...)`/`hc_read_ada_supported(...)` calls now pass `.data()`.
+- **`mid_chain.cu` restructured**: upstream moved the kernel body into `namespace mkc` and added the
+  `MID_VARIANT` a3b build plus `MID_FN` entry points. The fork's dispatch is re-applied at the top of the
+  three entries (`if (mid_ada_device()) ...`) - sm_89 always takes `mid_chain_ada.cu`, the sm_90 TMA body
+  and the a3b width stay compiled-but-dead, exactly as before.
+- **`qfn_read.cpp`**: upstream batched the MTP prompt through `sp.draft_kv` (and added the DFlash 2 context
+  commit). On 8.9 the batched form still stalls the first verify window, so the fork keeps its host
+  `mtp.prefill` for the MTP path and takes upstream's DFlash 2 block commit as-is.
+- **The pos_k segmentation fix landed upstream** (`f16feaf7`, `Refs #1326`): identical to this fork's
+  `d90a6b59`, so the merge takes theirs (same line, shorter comment).
+- **Prompt-split KV state** (`ecbc548c`): a 2D strided KV group copy - a real fix for multi-card/elastic
+  KV packs, taken as-is.
+
+Measured on this box (Swift Flash-Next IQ3_S, kv int8, 32K, resident experts, four warm requests):
+v0.3.1 release binary 107.7 tok/s, acc 93%, dl 3.9; this tree 81.3, 72%, 3.1. No knob closes it -
+`--spec 6/8`, `--relaxed-drafting 0.5/0.8`, `--drafter mtp` all land in 77-86 tok/s with dl 3.0-3.1,
+matching the earlier bisect (`14f9e0c7`, the shared engine's solo path). Documented as a known upstream
+characteristic; the fork's job is to ship Qwen4 support and the security/correctness fixes, not to
+re-implement the solo path.
+
 ## 2026-12-04: upstream `59183ab5` (the shared continuous-batching engine, the Qwen4 shapes, 64-row windows)
 
 The 164-commit wave (merge `539e8234`) lands Flash-Next on the shared per-slot engine, the Qwen4-MoE and
