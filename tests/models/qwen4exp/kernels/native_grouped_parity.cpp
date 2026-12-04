@@ -615,6 +615,11 @@ void bench_wide(cudaStream_t s, std::mt19937& rng, int R, int type, int phase) {
 void glue_bench(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T, int pool, int rounds,
                 bool mess = false, int up = -1) {
     const int64_t H = 2560;
+    if (T > k::kVerifyDmMaxT) {   // the device-planned tail takes kVerifyDmMaxT tokens (kDmCap entries): a wider
+                                   // --glue-t is the host-planned tail's shape, which native_expert_grouped covers
+        std::printf("glue %s/%s T %d: past the device-planned window  skipped\n", name_of(gu), name_of(dt), T);
+        return;
+    }
     if (!k::dec_moe_formats_ok(gu, dt, H, ff, up)) {
         std::printf("glue %s/%s ff %d: not a shape the glue launches cover  FAIL\n", name_of(gu), name_of(dt), ff);
         ++g_fail;
@@ -785,13 +790,15 @@ int main(int argc, char** argv) {
     if (do_glue) {   // only the engine-shaped glue call: no format sweep
         if (glue_one) {   // one configuration, as the options give it
             glue_bench(s, rng, bo.gu, bo.down, bo.ff, glue_t, glue_pool, 60);
-        } else {   // every format pair the launches cover, every window width
+        } else {   // every format pair the launches cover, every window width the engine routes to the glue:
+                   // the device-planned tail is kVerifyDmMaxT tokens (kDmCap entries); wider batch windows go
+                   // to the host-planned tail (batch_execution.cpp), so past it there is no engine shape
             for (int gu : {16, 17, 18, 21, 22, 42})
                 for (int dt : {20, 42, 6})
-                    for (int T = 1; T <= k::kVerifyMaxT; ++T) glue_bench(s, rng, gu, dt, 640, T, glue_pool, 20);
-            for (int T = 1; T <= k::kVerifyMaxT; ++T) glue_bench(s, rng, 21, 20, 640, T, glue_pool, 20, true);   // odd ids
+                    for (int T = 1; T <= k::kVerifyDmMaxT; ++T) glue_bench(s, rng, gu, dt, 640, T, glue_pool, 20);
+            for (int T = 1; T <= k::kVerifyDmMaxT; ++T) glue_bench(s, rng, 21, 20, 640, T, glue_pool, 20, true);   // odd ids
             // a layer of IQ2_S gate with IQ2_XXS up (UD-IQ1_S)
-            for (int T = 1; T <= k::kVerifyMaxT; ++T) glue_bench(s, rng, 22, 42, 640, T, glue_pool, 20, T == 5, 16);
+            for (int T = 1; T <= k::kVerifyDmMaxT; ++T) glue_bench(s, rng, 22, 42, 640, T, glue_pool, 20, T == 5, 16);
         }
         std::printf("native_grouped_parity: %d failures\n", g_fail);
         return g_fail ? 1 : 0;
