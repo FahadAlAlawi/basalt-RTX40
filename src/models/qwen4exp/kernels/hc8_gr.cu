@@ -13,6 +13,7 @@
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include "basalt/log.hpp"
@@ -256,34 +257,41 @@ bool hc8_gr_read_multi(const FusedGrArgs* a, int n_tok, int64_t n_embd, int64_t 
         }
         return false;
     }
-    if (n_tok > MT || hc < 1 || hc > MAX_HC || vd.cols != D || vu.rows != D || vu.cols != vd.rows || vd.rows > MAX_LR ||
+    if (n_tok > kHc8MaxT || hc < 1 || hc > MAX_HC || vd.cols != D || vu.rows != D || vu.cols != vd.rows || vd.rows > MAX_LR ||
         (inj && (vi.rows != hc || vi.cols != D)) || n_embd % G8 != 0) {
         basalt::log::error("basalt", "hc8_gr_read: unsupported geometry (%d tokens, n_embd %lld, hc %lld, lr %d)", n_tok,
                      (long long) n_embd, (long long) hc, vd.rows);
         std::exit(1);
     }
     Hc8Gr p{};
-    for (int t = 0; t < n_tok; ++t) {
-        const FusedGrArgs& x = a[t];
-        if (!x.R || !x.w_norm || !x.lo || !x.rs || !x.mixed || (inj && !x.inject_out) || x.apply != a[0].apply ||
-            (x.apply && (!x.bo_prev || !x.inj_prev || !x.R_out)) || x.w_down != a[0].w_down || x.w_up != a[0].w_up ||
-            x.w_inject != a[0].w_inject || x.w_norm != a[0].w_norm) {
-            basalt::log::error("basalt", "hc8_gr_read: invalid arguments for token %d", t);
-            std::exit(1);
-        }
-        p.R[t] = x.R; p.R_out[t] = x.R_out; p.bo[t] = x.bo_prev; p.inj_prev[t] = x.inj_prev;
-        p.lo[t] = x.lo; p.rs[t] = x.rs; p.inj_out[t] = x.inject_out; p.mixed[t] = x.mixed;
-    }
     p.w_norm = a[0].w_norm;
     p.qd = vd.q; p.sd = vd.s; p.sd_row = vd.srow;
     p.qu = vu.q; p.su = vu.s; p.su_row = vu.srow;
     if (inj) { p.qi = vi.q; p.si = vi.s; p.si_row = vi.srow; }
-    p.T = n_tok; p.n = (int) n_embd; p.hc = (int) hc; p.lr = vd.rows; p.ninj = inj ? (int) hc : 0;
+    p.n = (int) n_embd; p.hc = (int) hc; p.lr = vd.rows; p.ninj = inj ? (int) hc : 0;
     p.apply = a[0].apply; p.eps = a[0].eps;
     cudaStream_t st = (cudaStream_t) stream;
-    hc8_norm_kernel<<<dim3((unsigned) hc, (unsigned) n_tok), 256, 0, st>>>(p);
-    hc8_down_kernel<<<(unsigned) ((p.lr + p.ninj + DOWN_ROWS - 1) / DOWN_ROWS), DOWN_THREADS, 0, st>>>(p);
-    hc8_up_kernel<<<(unsigned) ((n_embd + UP_THREADS / 32 - 1) / (UP_THREADS / 32)), UP_THREADS, 0, st>>>(p);
+    // up to kHc8MaxT tokens: the launch pair takes MT rows at a time (upstream reads the whole window in one launch
+    // through CTA clusters, which 8.9 does not have - same arithmetic, one pair per tile)
+    for (int t0 = 0; t0 < n_tok; t0 += MT) {
+        const int tn = std::min(MT, n_tok - t0);
+        Hc8Gr q = p;
+        for (int t = 0; t < tn; ++t) {
+            const FusedGrArgs& x = a[t0 + t];
+            if (!x.R || !x.w_norm || !x.lo || !x.rs || !x.mixed || (inj && !x.inject_out) || x.apply != a[0].apply ||
+                (x.apply && (!x.bo_prev || !x.inj_prev || !x.R_out)) || x.w_down != a[0].w_down || x.w_up != a[0].w_up ||
+                x.w_inject != a[0].w_inject || x.w_norm != a[0].w_norm) {
+                basalt::log::error("basalt", "hc8_gr_read: invalid arguments for token %d", t0 + t);
+                std::exit(1);
+            }
+            q.R[t] = x.R; q.R_out[t] = x.R_out; q.bo[t] = x.bo_prev; q.inj_prev[t] = x.inj_prev;
+            q.lo[t] = x.lo; q.rs[t] = x.rs; q.inj_out[t] = x.inject_out; q.mixed[t] = x.mixed;
+        }
+        q.T = tn;
+        hc8_norm_kernel<<<dim3((unsigned) hc, (unsigned) tn), 256, 0, st>>>(q);
+        hc8_down_kernel<<<(unsigned) ((p.lr + p.ninj + DOWN_ROWS - 1) / DOWN_ROWS), DOWN_THREADS, 0, st>>>(q);
+        hc8_up_kernel<<<(unsigned) ((n_embd + UP_THREADS / 32 - 1) / (UP_THREADS / 32)), UP_THREADS, 0, st>>>(q);
+    }
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
         basalt::log::error("basalt", "hc8_gr_read: %s", cudaGetErrorString(e));
