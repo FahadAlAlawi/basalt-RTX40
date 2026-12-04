@@ -247,7 +247,10 @@ are dropped: only code reachable from a compiled kernel must compile for sm_89.
 
 ## 2026-12-05: upstream `ecbc548c` (Qwen4-35B-A3B first class, DFlash 2, `--parallel` retired)
 
-The second wave on top of the shared engine: 122 commits, merged as `831583f1`. What each side needed:
+The second wave on top of the shared engine: 122 commits, merged as `831583f1`, plus five more merged as
+`94f70adf` before the release (`a1d3a8fa` GPU pool mode, `3a47ccc3` embedding gathers split at grid.y,
+`9c51e137` GDN solo/batch bit parity #849, `49a0400b` hy4flash prefill/MMQ, `6da1a103` peer bus and
+copies-only reclaim). What each side needed:
 
 - **Qwen4-35B-A3B is now an upstream model**, not a shape that happens to build: the pack carries its
   tokenizer and chat protocol, the wide-window kernels (NVFP4 expert rows at 2048 x 512, the fused hc read
@@ -278,6 +281,11 @@ The second wave on top of the shared engine: 122 commits, merged as `831583f1`. 
   `d90a6b59`, so the merge takes theirs (same line, shorter comment).
 - **Prompt-split KV state** (`ecbc548c`): a 2D strided KV group copy - a real fix for multi-card/elastic
   KV packs, taken as-is.
+- **The solo/batch GDN parity fix** (`9c51e137`, #849) shares `dense_tc_layout` with `dense_tc`'s launch, and
+  the fork's bulk/TMA gate (`tc_bulk_ok()`, false on 8.9) moved inside `layout_of` so the decision names
+  only split1/split2 below sm_90. `mid_chain_out_exact` then makes the chain stop after the recurrence and
+  run `dense_proj` separately on 8.9, which is the bit-identical path. Measured: this does not move the
+  solo-serve tok/s (82.0 vs 81.3 before the five commits) - it is a parity fix, as upstream describes.
 
 Measured on this box (Swift Flash-Next IQ3_S, kv int8, 32K, resident experts, four warm requests):
 v0.3.1 release binary 107.7 tok/s, acc 93%, dl 3.9; this tree 81.3, 72%, 3.1. No knob closes it -
