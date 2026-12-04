@@ -282,7 +282,7 @@ public:
     }
 
     int max_window() const override {
-        return block_ || drafter_ ? std::clamp(m_.o.spec, 1, kWindow) : 1;
+        return block_ || drafter_ ? std::clamp(m_.o.spec, 1, window_cap()) : 1;
     }
 
     bool copy_drafts() const override { return max_window() > 1; }

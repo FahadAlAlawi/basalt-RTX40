@@ -3,6 +3,7 @@
 
 #include "basalt/core/pooled_kv.hpp"
 #include "basalt/dense/model.hpp"
+#include "basalt/kernels/gdn_window.hpp"
 #include "basalt/kernels/window_gemm.hpp"
 #include "basalt/model/batch_driver.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
@@ -24,6 +25,10 @@ class CudaEncoder;
 namespace basalt::dense {
 
 constexpr int kWindow = 32;       // rows one session's decode window holds
+// the window rows the decode recurrence actually takes: below compute capability 9.0 dec_gdn_rec runs as its split
+// form, instantiated up to kDecMaxT rows (gdn_window.cu), and the tree's 32-row block width needs clusters; a
+// session's window (its --spec clamp, the drafter's tree width) ends at this cap
+inline int window_cap() { return kernels::dec_gdnf_mode() == 0 ? kernels::kDecMaxT : kWindow; }
 constexpr int kNarrow = 8;        // the narrower MMQ tile for windows of up to 8 rows
 constexpr int kDraftQ = 20;       // candidates a block drafter's position keeps at most (its selector's top_k)
 constexpr int64_t kDraftVocab = 262144;   // vocabulary rows the block drafter's head scores (a multiple of 128)

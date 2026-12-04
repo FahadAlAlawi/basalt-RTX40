@@ -1437,7 +1437,7 @@ bool block_draft_batch(Model& m, SessionState* const* sts, const int32_t* anchor
         kernels::row_logprobs(b.hl + h0 * (size_t) nv, B - 1, nv, b.tok + q0 + 1, bd.top_k, b.blp, b.lp_scratch, s);
         if (bd.sel_u_scale != nullptr && sts[k]->dtree != nullptr && sts[k]->dgreedy) {
             kernels::candidate_tree(b.blp, kernels::kLogprobStride, bd.top_k, b.bsel + h0 * (size_t) bd.rank, bd.pred,
-                                    bd.succ, bd.rank, sts[k]->win_tok, B - 1, std::clamp(m.o.spec, 2, kWindow), sts[k]->dtree, s, bd.sel_u_scale,
+                                    bd.succ, bd.rank, sts[k]->win_tok, B - 1, std::clamp(m.o.spec, 2, window_cap()), sts[k]->dtree, s, bd.sel_u_scale,
                                     bd.sel_c_scale);
         } else {
             kernels::CandidateDraw draw;
