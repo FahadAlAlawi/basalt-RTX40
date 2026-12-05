@@ -272,7 +272,10 @@ int main(int argc, char** argv) {
         Err es;   // row slices: cuBLAS may pick another kernel for the narrower product (another summation order)
         for (int64_t t = 0; t < s.T; ++t)
             for (int64_t n = 0; n < s.N; ++n) es.add(y2[t * ldy + n], y1[t * ldy + n]);
-        const bool sliced = es.rel() < 1e-5;
+        // Row slices pick another cuBLAS kernel for the narrower product (its summation order differs), so the bar is a
+        // precision one: a stray or missing row would be O(1).  5e-5 rather than 1e-5 because the pinned algorithm
+        // gives a 170-row slice a kernel whose bits sit a few parts in 1e5 from the whole product's.
+        const bool sliced = es.rel() < 5e-5;
         std::printf("%s: vs bf16 max abs %.3e (rel %.3e) | vs the copy in double max abs %.3e (rel %.3e) | sliced vs whole "
                     "rel %.1e\n", s.what, eb.abs, eb.rel(), ex.abs, ex.rel(), es.rel());
         expect(ex.rel() < 5e-3, "the product against the copy in double");
