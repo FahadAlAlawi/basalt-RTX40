@@ -35,9 +35,7 @@ int64_t kv_cache_spare_granules(int64_t mapped, int64_t gran, int64_t floor,
                                 const std::function<int64_t(int64_t)>& slots_after);
 
 /// The bytes the expert cache keeps as its elastic tail, cut in granules it lends the KV on demand: what the
-/// sessions' unbacked cells take (`kv_unbacked`), and the reserve and the window graphs' headroom a grow keeps free
-/// above it, which what loads after the cache may take and a grow then frees from the tail as well.  Whole
-/// granules of `gran` bytes.
+/// sessions' unbacked cells take (`kv_unbacked`), plus reserve and graph headroom rounded up to whole granules.
 int64_t kv_tail_bytes(int64_t kv_unbacked, int64_t reserve, int64_t headroom, int64_t gran);
 
 /// The elastic KV's ceiling: the cells the sessions can hold together when each in turn backs what it can of `spare`

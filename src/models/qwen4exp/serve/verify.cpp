@@ -163,16 +163,10 @@ int QfnEngine::init_verify() {
     for (const auto& xpe : xpeers)
         if (xpe->valid()) ver.add_peer(xpe.get());
     ver.set_cpu_warm(drive.d.pool, drive.d.src);
-<<<<<<< HEAD
-    if (!ver.init(wt, g, ss, vh, native_head.loaded() ? &native_head : nullptr, basalt::models::qwen4exp::window_rows(o), err) ||
-        (mtp_on && !mtp.bind(wt, multi_gpu ? &mtp_head : &native_head, ver.final_R_all(), err)) ||
-        (df_on && !dflash2.bind(&native_head, n_vocab, err))) {
-=======
     ver.set_dflash2(dflash2_on ? &dflash2 : nullptr);
     sp.set_dflash2(dflash2_on ? &dflash2 : nullptr);
     if (!ver.init(wt, g, ss, vh, native_head.loaded() ? &native_head : nullptr, std::max({o.spec, o.batch, 2}), err) ||
         (mtp_on && !mtp.bind(wt, multi_gpu ? &mtp_head : &native_head, ver.final_R_all(), err))) {
->>>>>>> acff6e580 (qwen4exp: add DFlash2 block-diffusion drafter and converter)
         basalt::log::error("basalt serve", "%s", err.c_str());
         return 1;
     }
@@ -239,6 +233,14 @@ int QfnEngine::capture_windows() {
     basalt::core::LoadProgress::complete();   // the weights bar ends before the engine says ready
 
     rounds = 0;
+    sfx.emplace(std::max(1, o.suffix_draft), 64, (size_t) o.max_context + 4096);
+    if (dflash2_on) {
+        const double total_e = std::max(1.0, (double) g.n_layers * (double) g.n_expert);
+        const double off_card = std::clamp(1.0 - (double) xcache.slots() / total_e, 0.0, 1.0);
+        policy.emplace(S, 0.03, true, off_card);   // timed online-calibrated DFlash2 confidence window policy
+    } else {
+        policy.emplace(S, 0.03, false);   // MTP or lookup window, learned over the whole process
+    }
     // The vision path (--vision): GENI <max_new> <embeddings file> <id,id,...> carries images and videos.  The
     // file is one or more basalt-vision records (int32 'SVE1', n, nx, ny, n_embd, then n x n_embd floats) in prompt
     // order, one per picture and one per two-frame video group; each record's rows go to its run of <|image_pad|> or

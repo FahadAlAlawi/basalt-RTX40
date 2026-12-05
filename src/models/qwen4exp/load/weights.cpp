@@ -48,20 +48,11 @@ int weights(Context& context) {
     for_each_index_name(pack_files.index, [&](const std::string& n) { index_names.insert(n); });
     const bool planned =
         basalt::core::NativeDense::plan_bytes(o.native_shards, true, 0, -1, dense_bytes, err) &&
-        basalt::core::NativeHead::plan_bytes(o.native_shards, *context.model_file, head_bytes, err) &&
-        (o.mtp.empty() || o.spec < 2 ||
-         basalt::core::MtpDrafter::plan_bytes(basalt::core::MtpFiles::from(srcs),
-                                              basalt::core::MtpDrafter::draft_geometry(basalt::core::MtpFiles::from(srcs), g),
-                                              mtp_bytes, err));
-    uint64_t df_bytes = 0;
-    if (planned && !o.dflash2.empty() && o.spec >= 2) {
-        basalt::core::Dflash2Config dc;
-        if (!basalt::core::Dflash2Config::from_meta(context.model_file->meta(), g, srcs.dflash2.bytes, dc, err)) {
-            basalt::log::error("basalt generate", "%s", err.c_str());
-            return 1;
-        }
-        df_bytes = basalt::core::Dflash2Drafter::plan_bytes(dc, g, std::max(o.batch, 1), srcs.dflash2.bytes, head_bytes);
-    }
+        basalt::core::NativeHead::plan_bytes(o.native_shards, head_bytes, err) &&
+        (o.dflash2
+             ? basalt::core::QfnDflash2::plan_bytes(*context.model_file, g, std::max({o.spec, o.batch, 2}), mtp_bytes, err)
+             : (o.mtp.empty() || o.spec < 2 ||
+                basalt::core::MtpDrafter::plan_bytes(basalt::core::MtpFiles::from(srcs), g, mtp_bytes, err)));
     if (planned) {
         // a layer split loads each stage's layers (the dense bytes partition) and the drafter's own copy of the head
         const bool draft_head = multi_gpu && !o.mtp.empty() && o.spec >= 2;

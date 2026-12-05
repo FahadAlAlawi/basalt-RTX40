@@ -316,7 +316,7 @@ int cache_size(Context& context) {
         }
     }
     // the elastic KV: what the sessions' unbacked cells would take is the cache's tail, lent back to them on demand,
-    // with the reserve and the window graphs' headroom a grow keeps free (what loads after the cache may take them)
+    // including the reserve that a grow must keep free above it (#1406)
     uint64_t kv_unbacked = 0;
     if (kv_floor > 0) {
         auto add = [&](const basalt::core::SessionState& s) {
@@ -326,9 +326,8 @@ int cache_size(Context& context) {
         if (!bslot_ss.empty())
             for (const auto& u : bslot_ss[0])
                 if (u.get() != &ss) add(*u);
-        const bool windows = !bslot_ss.empty() && cli::kv_has_batch_kernels(o.kv, (int) o.kv_resident);
         xcache.set_elastic_tail(basalt::program::kv_tail_bytes(
-            (int64_t) kv_unbacked, (int64_t) o.vram_reserve_mib << 20, windows ? (int64_t) serve::kGraphHeadroom : 0,
+            (int64_t) kv_unbacked, (int64_t) o.vram_reserve_mib << 20, 0,
             (int64_t) std::max<uint64_t>(basalt::core::vmm::granularity(), 1)));
     }
     if (o.expert_cache > 0) {
@@ -404,8 +403,7 @@ int cache_size(Context& context) {
                                  "page file lets it use more of the free VRAM",
                          o.expert_cache, (double) xcache.bytes() / 1073741824.0, failed);
     }
-    // the slots wholly or partly under the KV's part of the elastic tail: the ones a full context takes back (the rest
-    // of the tail pays for the reserve and headroom only when VRAM is short, so its experts are planned as held)
+    // the slots wholly or partly under the KV's part of the elastic tail: the ones a full context takes back
     const int64_t tail_gran = (int64_t) std::max<uint64_t>(basalt::core::vmm::granularity(), 1);
     const int64_t kv_part = std::min<int64_t>(xcache.elastic_bytes(), (int64_t) kv_unbacked / tail_gran * tail_gran);
     const int64_t kv_tail_slots = xcache.valid() && kv_part > 0
