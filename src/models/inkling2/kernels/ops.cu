@@ -27,6 +27,8 @@ void check(const char* what) {
     if (e != cudaSuccess) throw std::runtime_error(std::string("inkling2 ") + what + ": " + cudaGetErrorString(e));
 }
 
+__device__ __forceinline__ uint64_t u64_min(uint64_t a, uint64_t b) { return a < b ? a : b; }
+
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
     for (int m = 16; m; m >>= 1) v += __shfl_xor_sync(0xffffffffu, v, m);
@@ -536,11 +538,11 @@ __global__ void __launch_bounds__(32) expert_read_ahead_kernel(const unsigned lo
     const uint64_t total = (uint64_t) *n * bytes;
     uint32_t acc = 0;
     for (uint64_t o0 = (uint64_t) blockIdx.x * kAheadStep; o0 < total; o0 += (uint64_t) gridDim.x * kAheadStep) {
-        const uint64_t o1 = min(o0 + kAheadStep, total);
+        const uint64_t o1 = u64_min(o0 + kAheadStep, total);
         const char* last = nullptr;
         for (uint64_t o = o0; o < o1;) {
             const uint64_t i = o / bytes, ro = o - i * bytes;
-            const uint64_t take = min(min(o1 - o, bytes - ro), (uint64_t) 32768);
+            const uint64_t take = u64_min(u64_min(o1 - o, bytes - ro), 32768ull);
             const char* src = (const char*) blobs[i] + ro;
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900   // no bulk prefetch below 9.0: a line at a time
             for (uint64_t q = 0; q < take; q += 128) asm volatile("prefetch.global.L2 [%0];" ::"l"(src + q));
