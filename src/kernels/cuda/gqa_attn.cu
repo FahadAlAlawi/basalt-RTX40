@@ -1641,11 +1641,7 @@ void gqa_decode_attn_segs_dev(const float* q, int n_head, int n_kv, int rows, in
 
 void gqa_window_attn(const float* q, const uint16_t* k_cache, const uint16_t* v_cache, int n_head, int n_kv, int head_dim,
                      int64_t pos0, int T, int64_t hi, int64_t window, int64_t cap, float* scratch, int64_t scratch_cells,
-<<<<<<< HEAD
-                     float* out, void* stream, bool block, KvInt8 q8, int64_t min_pos) {
-=======
                      float* out, void* stream, bool block, KvInt8 q8, bool causal) {
->>>>>>> acff6e580 (qwen4exp: add DFlash2 block-diffusion drafter and converter)
     if (T < 1 || T > kGqaMaxWindow || n_kv < 1 || n_head % n_kv || n_head / n_kv > GMAX || window <= 0 ||
         (head_dim != 128 && head_dim != 256) || pos0 < 0 || cap <= 0 || hi < pos0 + T || min_pos < 0 || min_pos > pos0 ||
         q8.fp4) {
@@ -1657,12 +1653,7 @@ void gqa_window_attn(const float* q, const uint16_t* k_cache, const uint16_t* v_
     r.hi = hi;
     r.window = window;
     r.cap = cap;
-<<<<<<< HEAD
-    r.min_pos = min_pos;
-    r.causal = 0;
-=======
     r.causal = causal ? 1 : 0;
->>>>>>> acff6e580 (qwen4exp: add DFlash2 block-diffusion drafter and converter)
     r.block = block ? 1 : 0;
     const int64_t lo = std::max<int64_t>(min_pos, pos0 - window + 1);
     r.base = (int) (lo / CHUNK);
