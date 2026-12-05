@@ -209,6 +209,7 @@ public:
     Clock::time_point gap_start = Clock::now();
     double gap_idle_ms = 0, gap_between_ms = 0, decode_busy_s = 0;
     double gap_work_ms = 0;   ///< decode gaps: batch rounds' time in model decode calls (windows, decode_kept, drafts), a running total
+    double gap_offload_ms = 0;   ///< decode gaps: batch rounds' cpu_offload from the window parts, a running total, the offload inside gap_work_ms
     double gap_emit_ms = 0;   ///< decode gaps: batch rounds' token line writes, a running total
     int64_t decode_tokens = 0;
     Clock::time_point round_end_{};   ///< end of the last batch round (zero: none yet)
@@ -401,7 +402,7 @@ public:
         bool gap_armed = false;
         Clock::time_point last_emit{};
         double idle0 = 0, between0 = 0;
-        double work0 = 0, emit0 = 0;   // gap_work_ms / gap_emit_ms at the slot's previous emit
+        double work0 = 0, off0 = 0, emit0 = 0;   // gap_work_ms / gap_offload_ms / gap_emit_ms at the slot's previous emit
         // preempted: the KV pool ran short, so the slot's cells and running state went to RAM (`swap`, its `p` cells;
         // `swap_state`, the state's head then its regions) and its pool pages back. It resumes, oldest first, once the pool
         // backs it again.
@@ -467,6 +468,23 @@ public:
         std::vector<ConvCheckpoint> checks;
     };
     SoloBook* solo_out{};
+    /// Clears the solo session's bookkeeping (or its stashed SoloBook while an in-slot request works on slot > 0).
+    /// Must be called whenever slot 0's KV cells are trimmed to 0 / evicted so no stale checkpoints survive in `checks`.
+    void clear_solo_book() {
+        if (solo_out != nullptr) {
+            solo_out->live.clear();
+            solo_out->live_imgs.clear();
+            solo_out->live_ok = false;
+            solo_out->checks.clear();
+        } else {
+            live.clear();
+            live_imgs.clear();
+            live_ok = false;
+            checks.clear();
+        }
+    }
+    std::vector<ConvCheckpoint>& solo_checks() { return solo_out != nullptr ? solo_out->checks : checks; }
+    bool solo_cvec() const { return solo_out != nullptr ? solo_out->cvec : cvec_cached; }
     bool solo_busy{};                    ///< a request reads or decodes in the solo session
     double solo_idle_busy{};             ///< the busy clock when the solo conversation last became idle
     double solo_park_noted = -1;         ///< as BSlot::park_noted

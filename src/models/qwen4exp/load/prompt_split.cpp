@@ -27,13 +27,13 @@ int split_plan(Context& context) {
     if (split_want) {
         const char* off = o.peer_exclusive ? "the tier's experts have no RAM copy (--peer-exclusive)"
                         : !o.resident_cpu_experts ? "no RAM copy of the experts" : nullptr;
-        if (off == nullptr && main_link_gbps <= 0) main_link_gbps = basalt::core::probe_h2d_gbps();   // (a set --pcie-frac skips it)
+        if (off == nullptr && main_link_gbps <= 0) main_link_gbps = link_gbps(o.reproducible);   // (a set --pcie-frac skips it)
         for (size_t j = o.peer_devices.size(); off == nullptr && j-- > 0;) {
             auto st = std::make_unique<PromptStage>();
             st->dev = o.peer_devices[j];
             st->tier_at = j;
             const basalt::core::OnDevice on(st->dev);
-            st->link_gbps = basalt::core::probe_h2d_gbps();
+            st->link_gbps = link_gbps(o.reproducible);
             if (!basalt::kernels::cvec_replicate(err)) {   // this stage applies the vector on its card
                 basalt::log::warn("basalt generate", "prompt split: off (CUDA%d's control vector: %s)", st->dev, err.c_str());
                 err.clear();
@@ -250,7 +250,8 @@ int prompt_split(Context& context) {
                 ok = false;
             } else {
                 split_tuner = basalt::model::StageTuner((int) g.n_layers, split_cuts[0],
-                                                        o.gpus.given.empty() && pstages.size() == 1);
+                                                        basalt::model::stage_tuning_on(!o.gpus.given.empty(),
+                                                                                       (int) pstages.size(), o.reproducible));
             }
             uint64_t images = 0;
             for (size_t j = 0; ok && j < pstages.size(); ++j) {
@@ -279,10 +280,10 @@ int prompt_split(Context& context) {
                                       2ull * (uint64_t) pstages.size() * (uint64_t) hand_rows * (uint64_t) (g.hc * g.n_embd) *
                                           sizeof(float);
                 const uint64_t keep = basalt::platform::ram_reserve();
-                const uint64_t avail = basalt::platform::available_memory() + basalt::core::host_plan_bytes();
+                const uint64_t avail = basalt::platform::pinnable_memory() + basalt::core::host_plan_bytes();
                 if (avail < need + keep) {
                     char why[160];
-                    std::snprintf(why, sizeof why, "RAM: %.1f GiB free, it takes %.1f GiB beside %.1f GiB kept",
+                    std::snprintf(why, sizeof why, "RAM: %.1f GiB pinnable, it takes %.1f GiB beside %.1f GiB kept",
                                   (double) avail / 1073741824.0, (double) need / 1073741824.0, (double) keep / 1073741824.0);
                     basalt::core::log_prompt_split_off("basalt generate", why);
                 } else {

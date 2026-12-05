@@ -507,7 +507,17 @@ def model_cache_plan(a, services: list[Service]) -> tuple[int, int]:
     return a.model_cache_mib, floor
 
 
+def _use_utf8_streams() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def main() -> int:
+    _use_utf8_streams()
     ap = build_parser()
     engine_bin = ap.parse_known_args(sys.argv[1:])[0].engine_bin
     try:                                                # the engine's say on each flag comes with the registration below
@@ -568,6 +578,7 @@ def main() -> int:
         return 2
     try:
         shared.cors_origins = origins_of(a.cors_origin, "--cors-origin", wildcard=True)
+        shared.session_headers = tuple(h.strip().lower() for h in (a.session_headers or "").split(",") if h.strip())
         shared.allowed_hosts = allowed_hosts_of(a.allowed_host)
     except (ValueError, SystemExit) as e:
         fail(str(e).removeprefix("[server] error: "))
@@ -586,8 +597,10 @@ def main() -> int:
         print(tagged("images", f"from other machines{' and this one' if image_sources.remote_only else ''}: "
                                f"url-hosts={','.join(a.image_url_host) or '-'} "
                                f"dirs={','.join(image_sources.dirs) or '-'}"), flush=True)
-    registry = Registry([(m[0].alias or (Path(m[0].model).name if m[0].model else "basalt"),
-                          Path(m[0].model).name if m[0].model else "basalt") for m in settings])
+    registry = Registry([(m.alias or (Path(m.model).name if m.model else "basalt"),
+                          Path(m.model).name if m.model else "basalt",
+                          int(flag_value(cli_engine, "--max-context") or flag_value(file_engine, "--max-context") or 0))
+                         for m, _, file_engine, cli_engine in settings])
     router = Router([], shared=shared, registry=registry)
     httpd = serve(router, host=a.host, port=a.port)
     here = url_host(a.host)
