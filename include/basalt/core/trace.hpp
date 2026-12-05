@@ -22,6 +22,19 @@
 #define BASALT_TRACE_NVTX 0
 #endif
 
+// nvToolsExt.h reaches the SDK's minwindef.h, which defines `near` and `far` as empty macros (16-bit memory-model
+// relics) and `NEAR`/`FAR` as aliases of them.  The lowercase ones erase any identifier named that - the platform
+// layer's prefetch(p, near) parameter, model code's `far` buffers - so drop them here, where the SDK's macros enter
+// the engine's include graph, and no include order can resurrect the collision.  NEAR/FAR are re-created empty so
+// SDK headers processed later (COM and the like qualify pointers with them) still parse: FAR used to expand to the
+// `far` macro, which is now gone.  The same defense NOMINMAX gives min/max above.
+#undef near
+#undef far
+#undef NEAR
+#undef FAR
+#define NEAR
+#define FAR
+
 namespace basalt::core::trace {
 
 using Clock = std::chrono::steady_clock;
