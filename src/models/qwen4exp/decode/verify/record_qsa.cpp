@@ -29,7 +29,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
     const int n = T;
     float* xm = v_.mixed_;
     // ======================= QSA =======================
-    const int64_t qi = qsa_idx[(size_t) l];
+    const int64_t qi = qsa_idx[(size_t) cur_step];
     const QsaState& st = ss.qsa_states[qi];
     const WeightRef *wik = need(v, "indexer.k_proj.weight", err), *wq = need(v, "attn_q.weight", err),
                     *wk = need(v, "attn_k.weight", err), *wv = need(v, "attn_v.weight", err),
@@ -176,14 +176,19 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
             kv_post(ka, v_.qs_[0]);
         }
         cudaEventRecord(v_.qev_[3], v_.qs_[0]);
-        if (!kv_after_q) launch_wq();
-        for (int i = 7; i <= 9; ++i) stamp(l, i);
+        cudaEventRecord(v_.qev_[4], v_.qs_[1]);
         {
-            QsaDecQPost qp1 = q_post_args();
-            qp1.part = 1;
-            qsa_dec_q_post(qp1, n, s, rope_scaling(), cs);
+            PdlScope pq(pdl);   // after the q8_1 kernel
+            if (qhalf)
+                qsa_qproj_half(wq->native_type, wq->native_data, v_.xq_, v_.qfull_, (int) N, (int) (NH * 2 * HD), n, 0,
+                               0, cs);
+            else
+                dense_proj(8, wq->native_type, wq->native_data, v_.xq_, v_.qfull_, (int) N, (int) (NH * 2 * HD), n, cs);
         }
-        if (qhalf) {   // the gate rows on the K branch, its appends done; the merge waits for them
+        cudaStreamWaitEvent(cs, v_.qev_[4], 0);
+        for (int i = 7; i <= 9; ++i) stamp(cur_step, i);
+        qsa_dec_q_post(q_post_args(), n, s, rope_scaling(), cs);
+        if (qhalf) {   // the gate rows on the indexer key's branch, its appends done; the merge waits for them
             cudaEventRecord(v_.qev_[0], cs);
             cudaStreamWaitEvent(v_.qs_[0], v_.qev_[0], 0);
             {
@@ -202,14 +207,14 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
         if (qb) bf16_gemv_fp32_mmvf_multi(v_.mixed_, N, (const uint16_t*) wik->data, idx_raw, ID, N, ID, n, cs);
         else for (int t = 0; t < T; ++t)
             bf16_gemv_fp32_mmvf(v_.mixed_ + t * N, (const uint16_t*) wik->data, idx_raw + t * ID, (int) N, (int) ID, cs);
-        stamp(l, 7);
+        stamp(cur_step, 7);
         dense_proj(32, wk->native_type, wk->native_data, v_.xq_, v_.kcur_, (int) N, (int) (NKV * HD), n, cs);
         dense_proj(32, wv->native_type, wv->native_data, v_.xq_, v_.vcur_, (int) N, (int) (NKV * HD), n, cs);
     }
     if (fused_pre || fused_q4) {
         kv_post(kv_post_args(), cs);
-        stamp(l, 8);
-        stamp(l, 9);
+        stamp(cur_step, 8);
+        stamp(cur_step, 9);
     } else {
         if (qb) norm_rope(v_.kcur_, wkn, (int) (n * NKV), (int) HD, pos_k);
         else for (int t = 0; t < T; ++t) norm_rope(v_.kcur_ + t * NKV * HD, wkn, (int) NKV, (int) HD, v_.pos_ + t * NH);
@@ -219,7 +224,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
         } else if (st.kv_hybrid) {   // K8V4: only V is rotated
             fwht256_inplace_cuda(v_.vcur_, (int64_t) n * NKV, cs);
         }
-        stamp(l, 8);
+        stamp(cur_step, 8);
         copy_from_mapped(v_.tail_snap_ + (size_t) qi * TS, st.idx_tail, TS, cs);
         for (int t = 0; t < T; ++t) {
                                     const int32_t* step_t = v_.step_ + t * kStepCount;
@@ -249,7 +254,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
                                       rope_scaling(), cs, pos_k + t * NKV);
         }
     }
-    stamp(l, 9);
+    stamp(cur_step, 9);
     {
         PdlScope pq(pdl2 && fused_pre && qb);   // PDL2: after the K/V post kernel
         dense_proj(8, wq->native_type, wq->native_data, v_.xq_, v_.qfull_, (int) N,
@@ -293,27 +298,20 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
     }
     }
     }
-    stamp(l, 10);
+    stamp(cur_step, 10);
     bool gated_merge = false;   // the fused chunks and their merge both run, and the merge applies the gate
     bool chunk_attn = false;    // the fused chunks run (the gate, if any, is the caller's)
     bool attn_q8 = false;   // the merge wrote the q8_1 rows
     if (v_.batch_rec_) {   // each row selects and attends over its own slot's K/V, from the layer's table
-        if (!qsaf_wide) {   // else on the selection's branch
-            qsa_block_scores_seg(seg_tab, v_.qidx_, v_.step_, n, v_.max_blocks_, s, v_.scores_, cs, true);
-            qsa_block_topk(v_.scores_, v_.step_, n, v_.max_blocks_, v_.cap_, s, v_.sel_, cs);
-        }
-        stamp(l, 11);
+        qsa_block_scores_seg(seg_tab, v_.qidx_, v_.step_, n, v_.max_blocks_, s, v_.scores_, cs, true);
+        qsa_block_topk(v_.scores_, v_.step_, n, v_.max_blocks_, v_.cap_, s, v_.sel_, cs);
+        stamp(cur_step, 11);
         // KV streaming: each streamed slot's selections resident in its own pool (device-side, in the graph)
         if (v_.batch_stream_) kv_stream_resolve_seg(seg_tab, v_.sel_, v_.step_, v_.cap_, s, cs);
-        stamp(l, 12);
-        if (st.kv_k8v5) {
-            qsa_decode_attn_seg_k8v5(v_.qcur_, seg_tab, v_.sel_, v_.step_, v_.cap_, s, v_.attn_scratch_, v_.attn_, n, cs);
-        } else {
-            gated_merge = true;
-            attn_q8 = true;
-            qsa_dec_attn_seg(v_.qcur_, seg_tab, st.kv_int8, v_.sel_, v_.step_, v_.cap_, s, v_.attn_scratch_, v_.attn_, n, cs,
-                             v_.qfull_, v_.attn32_, v_.xq_);
-        }
+        stamp(cur_step, 12);
+        attn_q8 = true;
+        qsa_dec_attn_seg(v_.qcur_, seg_tab, st.kv_int8, v_.sel_, v_.step_, v_.cap_, s, v_.attn_scratch_, v_.attn_, n, cs,
+                         v_.qfull_, v_.attn32_, v_.xq_);
     } else {
     if (!qsaf_wide) {   // else on the selection's branch
         {
@@ -325,10 +323,10 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
         qsa_block_topk(v_.scores_, v_.step_, n, v_.max_blocks_, v_.cap_, s,
                        v_.sel_, cs);
     }
-    stamp(l, 11);
+    stamp(cur_step, 11);
     // KV streaming: the n selections' blocks resident (device-side, inside the graph)
     qsa_kv_resolve(st, *v_.g_, v_.sel_, v_.step_, n, v_.cap_, cs);
-    stamp(l, 12);
+    stamp(cur_step, 12);
     const QsaAttnPools pools = qsa_attn_pools(st);
     // staged chunks and the gate in the merge, the same bits. A `--kv q4_0` cache has rotated keys, so its merge
     // cannot gate: the merge reads the attention output in the rotated domain, and the gate is a function of the
@@ -346,7 +344,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
     qsa_decode_attn_batch(v_.qcur_, pools, v_.sel_, v_.step_, v_.cap_,
                           s, v_.attn_scratch_, v_.attn_, n, cs);
     }
-    stamp(l, 13);
+    stamp(cur_step, 13);
     if (st.kv_rot || st.kv_hybrid) fwht256_inplace_cuda(v_.attn_, (int64_t) n * NH, cs);   // back: H^-1 = H
     if (qhalf && !chunk_attn) cudaStreamWaitEvent(cs, v_.qev_[1], 0);
     if (gated_merge) {}   // the merge wrote attn32_
@@ -357,7 +355,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
         native_qsa_gate_apply(v_.attn_ + t * NH * HD, v_.qfull_ + t * NH * 2 * HD, v_.attn32_ + t * NH * HD,
                               (int) NH, (int) HD, cs);
     }
-    stamp(l, 14);
+    stamp(cur_step, 14);
     PdlScope ps(pdl);   // after the gate kernel
     if (!attn_q8) native_quantize_q8_1(v_.attn32_, v_.xq_, (int) (NH * HD), n, cs);
     dense_proj(16, wo->native_type, wo->native_data, v_.xq_, v_.bo_, (int) (NH * HD), (int) N, n, cs);

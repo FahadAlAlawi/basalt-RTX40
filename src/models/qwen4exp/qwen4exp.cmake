@@ -62,7 +62,8 @@ add_library(model_qwen4exp_kernels STATIC
   src/models/qwen4exp/kernels/hc_fused_a3b.cu
   src/models/qwen4exp/kernels/hc8_gr.cu
   src/models/qwen4exp/kernels/hc_read_ada.cu
-  src/models/qwen4exp/kernels/hc_fused_ada.cu)
+  src/models/qwen4exp/kernels/hc_fused_ada.cu
+  src/models/qwen4exp/kernels/loop_ops.cu)
 # the 2048-wide hyper-connection read as NInfer's FP8 mix chain (FP8 block-scaled mma: the a-variant)
 add_library(model_qwen4exp_hc_fp8_mix STATIC src/models/qwen4exp/kernels/hc_fp8_mix.cu)
 set_target_properties(model_qwen4exp_hc_fp8_mix PROPERTIES CUDA_ARCHITECTURES "${BASALT_CUDA_ARCHS_A}")
