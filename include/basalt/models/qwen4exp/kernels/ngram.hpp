@@ -233,6 +233,12 @@ public:
     PleIo mode() const;
     /// The table as host memory a device gather can read: false in Direct mode, or for a format with no device decode.
     bool host_view(PleHostView& v) const;
+    /// The table's bytes (rows x row bytes).
+    uint64_t table_bytes() const;
+    /// Direct mode, with no read in flight: moves the table into RAM as `--ple-io ram` opens it (Mmap mode, locked).
+    /// The table is staged beside the direct reader; false with `err` when staging fails, the table then reading
+    /// direct as before.  `source`: the file the rows are staged from, for tests (empty: the table's own file).
+    bool lock_in_ram(std::string& err, const std::string& source = "");
 
 private:
     struct Impl;

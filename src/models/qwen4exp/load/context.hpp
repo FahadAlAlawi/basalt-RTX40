@@ -1,11 +1,8 @@
 #pragma once
 
 #include "basalt/core/loader.hpp"
-<<<<<<< HEAD
 #include "basalt/model/stage_tuner.hpp"
-=======
 #include "basalt/models/qwen4exp/decode/dflash2.hpp"
->>>>>>> acff6e580 (qwen4exp: add DFlash2 block-diffusion drafter and converter)
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "dense_i8.hpp"
 #include "helpers.hpp"

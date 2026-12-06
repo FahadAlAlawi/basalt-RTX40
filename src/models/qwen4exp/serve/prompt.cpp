@@ -65,10 +65,6 @@ bool QfnEngine::split_region(PromptStage& st, int64_t cells, int64_t chunk, int6
     return b_at >= base + pc.bytes() / 10;
 }
 
-<<<<<<< HEAD
-int QfnEngine::init_prompt() {
-    if ((!no_spec && (o.spec < 2 || (o.mtp.empty() && o.dflash2.empty()))) || o.prefill_chunk <= 0 ||
-=======
 // the batched path's slots are lent just before its first run and given back (refilled) before a window
 // reads - so the windows always see the whole expert cache - or once the prompt is read
 // Every participant gives its loan back here: the rows it lent are refilled into the same slots from the
@@ -291,7 +287,6 @@ bool QfnRequest::park_read(int64_t q, int ys, std::string& ye, int64_t chunk) {
 
 int QfnRuntime::init_prompt() {
     if ((!no_spec && (o.spec < 2 || (o.mtp.empty() && !o.dflash2))) || o.prefill_chunk <= 0 ||
->>>>>>> acff6e580 (qwen4exp: add DFlash2 block-diffusion drafter and converter)
         (graph_hits && (thits.d_res == nullptr || host_res.empty()))) {
         basalt::log::error("basalt serve", "needs --spec T (0 for none; T >= 2 also needs the model's draft layer) "
                              "and --prefill CHUNK (and a fillable "

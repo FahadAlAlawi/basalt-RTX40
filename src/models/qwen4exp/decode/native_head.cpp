@@ -194,16 +194,11 @@ bool NativeHead::run_rows(const float* mixed, int n_rows, void* xq_scratch, floa
         return false;
     }
     try {
-<<<<<<< HEAD
         if (i8_ != nullptr) {   // W8A8 on the int8 rows (the activations rounded once, from the floats)
             basalt::kernels::w8a8_quantize(mixed, scratch_, n_in_, 1, stream);
             basalt::kernels::w8a8_head(i8_, n_in_, n_out_, scratch_, 1, logits, stream);
         } else if (type_ == 13) {
             basalt::kernels::native_q5_k_f32(weights_, mixed, scratch_, logits, n_in_, n_out_, 1, stream);
-=======
-        if (type_ == 13) {
-            basalt::kernels::native_q5_k_f32(weights_, mixed, xq_scratch, logits, n_in_, n_out_, n_rows, stream);
->>>>>>> acff6e580 (qwen4exp: add DFlash2 block-diffusion drafter and converter)
         } else if (planes_) {
             basalt::kernels::native_quantize_q8_1(mixed, xq_scratch, n_in_, n_rows, stream);
             basalt::kernels::q80p_mmvq(weights_, xq_scratch, logits, n_in_, n_out_, n_rows, stream);
