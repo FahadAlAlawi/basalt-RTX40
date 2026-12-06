@@ -111,7 +111,7 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
     basalt::kernels::SamplerParams& sp = slot_sampling[(size_t) b];
     bool grammar_added = false;
     w.n_neural = w.from_sfx ? 0 : (T - 1);
-    if (sl.guard != nullptr && sl.guard->on() && most >= 2 && !(is_tree && !w.from_sfx)) {
+    if (sl.guard != nullptr && sl.guard->on() && most >= 2) {
         const int n_in = T - 1;
         const int cap = (int) std::min<int64_t>((int64_t) (most - 1), std::max<int64_t>(0, sl.max_new - sl.produced - 1));
         const bool allow_extend = w.from_sfx || sp.greedy || sp.temperature <= 0.0f;
@@ -207,13 +207,12 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
     std::vector<int32_t>& win_ = w.win;
     std::vector<int32_t>& out_ = w.out;
     int a = 0;
-    if (w.tree_acc >= 0) a = w.tree_acc;
-    else while (a < T - 1 && win_[(size_t) a + 1] == out_[(size_t) a]) ++a;
+    while (a < T - 1 && win_[(size_t) a + 1] == out_[(size_t) a]) ++a;
     const int64_t ctx = slot_context(b);
     int emit_a = a;   // last row whose pick is emitted (-1 if grammar hits a dead end on row 0)
     if (sl.guard != nullptr && sl.guard->on()) {
         const basalt::kernels::SamplerParams& sp = slot_sampling[(size_t) b];
-        const bool cont_ok = w.tree_acc < 0 && (!w.d.drawn_drafts || sp.greedy || sp.temperature <= 0.0f);
+        const bool cont_ok = !w.d.drawn_drafts || sp.greedy || sp.temperature <= 0.0f;
         int scan_from = 0;
         bool first_scan = true;
         while (scan_from <= a) {
@@ -403,7 +402,7 @@ bool Runtime::slot_window_end(int b, SlotWin& w) {
             }
         }
         if (w.solo) {
-            const double ms = s.window_cold() ? 0.0 : std::chrono::duration<double, std::milli>(Clock::now() - w.round0).count() - s.window_capture_ms();
+            const double ms = s.window_cold() ? 0.0 : std::chrono::duration<double, std::milli>(Clock::now() - w.round0).count();
             if (!w.from_grammar) {
                 if (w.from_sfx) bpolicy->observe(true, T, a, w.match, ms);
                 else bpolicy->observe_window(w.chance, T, a, ms);

@@ -212,7 +212,8 @@ Flow Request::decode_loop(B& b) {
         const Clock::time_point tw1 = Clock::now();
         // the picks this window sends and the rows it keeps: a window that ends the reply keeps no row past its
         // last pick, and that pick is the next token, as at any window's end
-        const ReplyRows rr = reply_rows(outv.data(), e0, emit_a, produced_n, max_new, eos_ids, ppl != nullptr);
+        const ReplyRows rr = emit_a >= e0 ? reply_rows(outv.data(), e0, emit_a, produced_n, max_new, eos_ids, ppl != nullptr)
+                                          : ReplyRows{0, true, e0};
         const int keep = grammar_dead ? std::max(e0 + 1, rr.keep) : rr.keep;
         // the draft launches first; the commit, the adaptive round and the output go in its shadow
         const bool will_draft = !grammar_dead && !rr.ends && produced_n + rr.emit < max_new;

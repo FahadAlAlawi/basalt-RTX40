@@ -1714,6 +1714,53 @@ void append_utf8(std::string& out, uint32_t cp) {
     }
 }
 
+namespace {
+
+// True when the character class starting at `elem` matches only one Unicode code point.
+bool single_forced_cp(const Grammar& g, uint32_t elem, uint32_t& cp_out) {
+    const Element* p = &g.elements()[elem];
+    if (p->type != ElemType::Char) return false;
+    uint32_t lo = p->value, hi = lo;
+    if (p[1].type == ElemType::CharRngUpper) { hi = p[1].value; p += 2; }
+    else { p += 1; }
+    if (lo != hi) return false;
+    const uint32_t cp = lo;
+    if (cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) return false;
+    while (p->type == ElemType::CharAlt) {
+        uint32_t alo = p->value, ahi = alo;
+        if (p[1].type == ElemType::CharRngUpper) { ahi = p[1].value; p += 2; }
+        else { p += 1; }
+        if (alo != cp || ahi != cp) return false;
+    }
+    cp_out = cp;
+    return true;
+}
+
+size_t utf8_len(uint32_t cp) {
+    if (cp < 0x80u) return 1;
+    if (cp < 0x800u) return 2;
+    if (cp < 0x10000u) return 3;
+    return 4;
+}
+
+void append_utf8(std::string& out, uint32_t cp) {
+    if (cp < 0x80u) {
+        out.push_back((char) cp);
+    } else if (cp < 0x800u) {
+        out.push_back((char) (0xC0u | (cp >> 6)));
+        out.push_back((char) (0x80u | (cp & 0x3Fu)));
+    } else if (cp < 0x10000u) {
+        out.push_back((char) (0xE0u | (cp >> 12)));
+        out.push_back((char) (0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back((char) (0x80u | (cp & 0x3Fu)));
+    } else {
+        out.push_back((char) (0xF0u | (cp >> 18)));
+        out.push_back((char) (0x80u | ((cp >> 12) & 0x3Fu)));
+        out.push_back((char) (0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back((char) (0x80u | (cp & 0x3Fu)));
+    }
+}
+
 }  // namespace
 
 std::string GrammarState::forced_prefix(size_t max_bytes) const {

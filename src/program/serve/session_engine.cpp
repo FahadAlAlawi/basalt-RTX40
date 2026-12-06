@@ -966,7 +966,7 @@ public:
         grammar_mutated_ = false;
     }
     bool window_held() const { return false; }
-    bool is_tree_draft() const { return n_draft_ > 0 && conf_[0] > 1.5f; }
+    bool is_tree_draft() const { return false; }
     int grammar_extend_limit(int n_in, bool from_sfx, int sfx_match) const {
         int lim = 0;
         double joint = 1.0;
@@ -1137,6 +1137,9 @@ public:
         if (ppl != nullptr) return;   // a quality gate's windows are forced, not drafted
         const basalt::model::ModelSession& s = rt_.session();
         const double ms = s.window_cold() ? 0.0 : std::chrono::duration<double, std::milli>(Clock::now() - round0).count() - s.window_capture_ms();
+    void observe_policy(bool from_sfx, bool from_grammar, int n_neural, int T, int a, int sfx_match, Clock::time_point round0) {
+        if (ppl != nullptr) return;   // a quality gate's windows are forced, not drafted
+        const double ms = rt_.session().window_cold() ? 0.0 : std::chrono::duration<double, std::milli>(Clock::now() - round0).count();
         if (!from_grammar) {
             if (from_sfx) rt_.policy->observe(true, T, a, sfx_match, ms);
             else rt_.policy->observe_window(window_conf_.data(), T, a, ms);
