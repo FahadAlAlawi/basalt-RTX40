@@ -50,6 +50,8 @@ public:
     /// The pack's row-scaled int8 head for the W8A8 verify head (prefill/i8_gemm.hpp's plane): codes [n_out][n_in]
     /// then FP32 row scales; null without the pack's head_i8 section.
     const void* i8() const { return i8_; }
+    /// finish() rewrites this head into bit planes: what sizing before finish counts with.
+    bool planes_planned() const;
 
 private:
     bool load_i8(const ModelFile& mf, int64_t n_in, int64_t n_out, LoadPlan& reads, std::string& err);

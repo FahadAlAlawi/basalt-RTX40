@@ -1,6 +1,7 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "basalt/core/checkpoint_transfer.hpp"
 #include "context.hpp"
+#include "pin_plan.hpp"
 
 namespace basalt::models::qwen4exp::generate {
 
@@ -90,7 +91,7 @@ int resident_plan(Context& context) {
     measure_pinned_share();
     // The share of a cache a lent prompt chunk may take: 90% when the copies are DMA from pinned RAM, 85% when host
     // copies are the limit (lending more only streams more through them).
-    auto lend_pct_for_share = [] { return basalt::prefill::Prefill::pinned_share() >= 0.9 ? (int64_t) 90 : (int64_t) 85; };
+    auto lend_pct_for_share = [] { return basalt::prefill::Prefill::pinned_share() >= 0.9 ? kMaxLendPct : (int64_t) 85; };
     int64_t auto_lend_pct = lend_pct_for_share();
     // The largest chunk --prefill auto may pick: the operator's ceiling (--prefill auto:N) and never past the context,
     // but never below 8192.  A bare `auto` is cut back once the RAM complement is built (below) to what the lend can
@@ -169,15 +170,9 @@ int resident_plan(Context& context) {
                                          " fits fewer than two checkpoints of this model (" +
                                          std::to_string((bytes + (1u << 20) - 1) >> 20) +
                                          " MiB each): raise it, or turn checkpoints off with --prompt-cache 0");
-            const size_t keep = pool + 1;   // and the one a save fills before the least recently used leaves
-            auto reserve = [&](const basalt::core::SessionState& u) {
-                basalt::core::ConversationStateSizes z;
-                std::string ze;
-                return !basalt::core::conversation_session_sizes(g, u, z, ze) ||
-                       basalt::core::CheckpointBytes::allocator_type::reserve(z.gdn, keep, &basalt::core::kCheckpointPin);
-            };
-            ok = reserve(ss);
-            for (size_t i = 0; ok && i < stages.size(); ++i) ok = reserve(stages[i]->ss);
+            // each session's part, and the one a save fills before the least recently used leaves
+            for (size_t i = 0; ok && i < parts.size(); ++i)
+                ok = basalt::core::CheckpointBytes::allocator_type::reserve(parts[i], cb.keep, &basalt::core::kCheckpointPin);
         }
         if (!ok) return fatal_start_error("out of host memory for the prompt path's and the checkpoints' buffers");
     }

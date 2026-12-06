@@ -161,12 +161,13 @@ bool NativeHead::load_i8(const ModelFile& mf, int64_t n_in, int64_t n_out, LoadP
     i8_ = p;
     return true;
 }
+bool NativeHead::planes_planned() const { return loaded() && type_ == 8 && basalt::kernels::q80p_supported(n_in_, 1); }
 
 bool NativeHead::finish(std::string& err) {
     if (!loaded()) return true;
     // a Q8_0 head in bit planes, rewritten in place: the same bytes per row, read by every kernel of this head
-    if (type_ == 8 && basalt::kernels::q80p_supported(n_in_, 1)) {
-        basalt::kernels::q80p_pack(weights_, n_in_, n_out_, nullptr);
+    if (planes_planned()) {
+        basalt::kernels::q80p_pack(weights_, n_out_, nullptr);
         if (cudaDeviceSynchronize() != cudaSuccess) {
             err = "native head: the bit planes failed";
             return false;
