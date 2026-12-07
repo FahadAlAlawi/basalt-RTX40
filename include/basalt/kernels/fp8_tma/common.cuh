@@ -377,6 +377,18 @@ struct LaunchConfig {
 
 // Launches a consumer kernel as a programmatic dependent of the immediately preceding producer kernel in the same
 // stream. Every consumer control path that reads producer output must first call wait_for_dependencies().
+// The programmatic-launch attribute is sm_90+: below it the consumer is launched plainly (the producer's trigger is a
+// no-op there, and dependent scheduling is only a performance hint).
+inline bool pdl_launch_supported() {
+    static const bool ok = [] {
+        int dev = 0, major = 0;
+        if (cudaGetDevice(&dev) != cudaSuccess) { (void) cudaGetLastError(); return false; }
+        if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) { (void) cudaGetLastError(); return false; }
+        return major >= 9;
+    }();
+    return ok;
+}
+
 template <class... KernelArgs, class... CallArgs>
 [[nodiscard]] inline cudaError_t launch_dependent(const LaunchConfig& launch, void (*kernel)(KernelArgs...),
                                                   CallArgs&&... args) {
@@ -388,8 +400,10 @@ template <class... KernelArgs, class... CallArgs>
     config.blockDim = launch.block;
     config.dynamicSmemBytes = launch.dynamic_smem_bytes;
     config.stream = launch.stream;
-    config.attrs = &attribute;
-    config.numAttrs = 1;
+    if (pdl_launch_supported()) {
+        config.attrs = &attribute;
+        config.numAttrs = 1;
+    }
     return cudaLaunchKernelEx(&config, kernel, std::forward<CallArgs>(args)...);
 }
 

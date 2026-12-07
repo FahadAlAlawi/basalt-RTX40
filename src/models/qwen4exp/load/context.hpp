@@ -80,7 +80,6 @@ struct Context {
     bool* slot0_is_solo = nullptr;
     basalt::core::MtpDrafter* mtp = nullptr;
     const bool* mtp_on = nullptr;
-    basalt::core::Dflash2Drafter* dflash2 = nullptr;
     const bool* df_on = nullptr;
     const basalt::core::QsaState *const* mtp_kv = nullptr;
     basalt::core::QfnDflash2* dflash2 = nullptr;

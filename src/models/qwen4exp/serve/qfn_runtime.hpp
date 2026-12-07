@@ -68,7 +68,6 @@ struct Context {
     bool& slot0_is_solo;
     basalt::core::MtpDrafter& mtp;
     const bool& mtp_on;
-    basalt::core::Dflash2Drafter& dflash2;   ///< the block drafter, in place of the MTP (df_on)
     const bool& df_on;
     const basalt::core::QsaState* const& mtp_kv;
     basalt::core::QfnDflash2& dflash2;

@@ -519,7 +519,6 @@ __global__ void GP_CLUSTER_DIMS __launch_bounds__(128)
     cluster.sync();   // no block leaves while another still reads its partial sums
 #endif
 }
-#endif  // BASALT_CUDA_CC >= 90
 
 // The flat form, below compute capability 9.0: a block of GP_S warps per 16 tokens, warp q running the cluster form's
 // rank q (its K slice: the cluster kernel's loop, copied, so the cluster kernel's own source and its 12.0 code stay
@@ -1193,6 +1192,7 @@ static void gating_launch(const In* x, const uint16_t* w_ab, const float* dt, co
 
 void gdn_gating_proj(const float* x, const uint16_t* w_ab, const float* dt, const float* ssm_a, float* gate, float* beta,
                      int64_t T, int64_t HV, int64_t K, void* stream) {
+#if BASALT_CUDA_CC >= 90
     if (T <= 0) return;
     if ((HV != 48 && HV != 32) || K % (32 * GP_AHEAD * GP_S) != 0) {
         basalt::log::error("basalt", "gdn_gating_proj: HV %lld K %lld", (long long) HV, (long long) K);
@@ -1209,6 +1209,7 @@ void gdn_gating_proj(const float* x, const uint16_t* w_ab, const float* dt, cons
 }
 void gdn_gating_proj(const uint16_t* x, const uint16_t* w_ab, const float* dt, const float* ssm_a, float* gate, float* beta,
                      int64_t T, int64_t HV, int64_t K, void* stream) {
+#if BASALT_CUDA_CC >= 90
     if (T <= 0) return;
     if ((HV != 48 && HV != 32) || K % (32 * GP_AHEAD * GP_S) != 0) {
         basalt::log::error("basalt", "gdn_gating_proj: HV %lld K %lld", (long long) HV, (long long) K);

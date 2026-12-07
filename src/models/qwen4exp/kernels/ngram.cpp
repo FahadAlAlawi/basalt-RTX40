@@ -307,13 +307,13 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
     else if (t->type > (uint32_t) PLE_EXL3_TYPE_BASE && t->type <= (uint32_t) PLE_EXL3_TYPE_BASE + 8) {
         // each head's bias is its own small tensor beside the table
         const TensorInfo* b = impl_->file->find("per_layer_token_embd.head_bias");
-        if (b == nullptr || b->type != 1 || b->shape.size() != 2 || b->shape[0] != (uint64_t) hd ||
+        if (b == nullptr || b->type != 1 || b->shape.size() != 2 || b->shape[0] != (uint64_t) impl_->head_dim ||
             b->shape[1] != (uint64_t) PLE_N_HEADS) {
             err = "per_layer_token_embd.head_bias (F16, row width x 16) is not in " + gguf_path;
             close();
             return false;
         }
-        const uint64_t bias_bytes = (uint64_t) PLE_N_HEADS * hd * 2;
+        const uint64_t bias_bytes = (uint64_t) PLE_N_HEADS * impl_->head_dim * 2;
         const uint64_t payload = impl_->file->file_size() - impl_->file->data_start();
         if (b->offset > payload || bias_bytes > payload - b->offset) {
             err = "per_layer_token_embd.head_bias lies outside " + gguf_path;
@@ -322,7 +322,7 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
         }
         impl_->fmt = PleFormat::EXL3;
         impl_->exl3_k = (int) t->type - PLE_EXL3_TYPE_BASE;
-        impl_->head_bias.resize((size_t) PLE_N_HEADS * hd);
+        impl_->head_bias.resize((size_t) PLE_N_HEADS * impl_->head_dim);
         const uint8_t* bd = impl_->file->tensor_data(*b);
         for (size_t i = 0; i < impl_->head_bias.size(); ++i) {
             uint16_t v;
@@ -468,7 +468,7 @@ void PleTable::close() {
     impl_->data = nullptr;
     impl_->n_rows = 0;
     impl_->rb = PLE_ROW_BYTES;
-    impl_->hd = PLE_HEAD_DIM;
+    impl_->head_dim = PLE_HEAD_DIM;
     impl_->fmt = PleFormat::IQ4_NL;
     impl_->exl3_k = 0;
     impl_->head_bias.clear();
@@ -491,7 +491,7 @@ bool PleTable::host_view(PleHostView& v) const {
     v.data = impl_->data;
     v.n_rows = impl_->n_rows;
     v.row_bytes = impl_->rb;
-    v.hd = impl_->hd;
+    v.hd = impl_->head_dim;
     v.fmt = impl_->fmt == PleFormat::IQ4_NL ? 0 : impl_->fmt == PleFormat::EXL3 ? 1 : 2;
     v.exl3_k = impl_->exl3_k;
     v.head_bias = impl_->fmt == PleFormat::EXL3 ? impl_->head_bias.data() : nullptr;
@@ -499,7 +499,7 @@ bool PleTable::host_view(PleHostView& v) const {
     return true;
 }
 uint64_t PleTable::rows() const { return impl_->n_rows; }
-int PleTable::head_dim() const { return impl_->hd; }
+int PleTable::head_dim() const { return impl_->head_dim; }
 uint64_t PleTable::bytes_read() const { return impl_->bytes_read; }
 
 void PleTable::read_row(uint32_t row, float* out) const {

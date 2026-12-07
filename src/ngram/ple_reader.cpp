@@ -807,7 +807,6 @@ const uint8_t* PleReader::ram_data() const {
     return impl_->ram_mode && impl_->ram_loaded.load(std::memory_order_acquire) ? impl_->mapped_data : nullptr;
 }
 uint64_t PleReader::ram_bytes() const { return impl_->ram_mode ? impl_->n_rows * (uint64_t) impl_->row_bytes : 0; }
-const uint8_t* PleReader::ram_data() const { return impl_->ram_mode ? impl_->mapped_data : nullptr; }
 
 void prefetch_mapped_rows(const uint8_t* base, uint64_t n_rows, uint32_t row_bytes, const uint32_t* rows, size_t count) {
     if (base == nullptr || rows == nullptr || row_bytes == 0 || count == 0) return;
@@ -827,23 +826,6 @@ void prefetch_mapped_rows(const uint8_t* base, uint64_t n_rows, uint32_t row_byt
     if (m > 0) platform::advise_willneed(addrs, sizes, m);
 }
 
-void prefetch_mapped_rows(const uint8_t* base, uint64_t n_rows, uint32_t row_bytes, const uint32_t* rows, size_t count) {
-    if (base == nullptr || rows == nullptr || row_bytes == 0 || count == 0) return;
-    constexpr size_t kBatch = 256;
-    const void* addrs[kBatch];
-    uint64_t sizes[kBatch];
-    size_t m = 0;
-    for (size_t i = 0; i < count; ++i) {
-        if (rows[i] >= n_rows) continue;
-        addrs[m] = base + (uint64_t) rows[i] * row_bytes;
-        sizes[m] = row_bytes;
-        if (++m == kBatch) {
-            platform::advise_willneed(addrs, sizes, m);
-            m = 0;
-        }
-    }
-    if (m > 0) platform::advise_willneed(addrs, sizes, m);
-}
 
 PleReader::Ticket PleReader::issue(const uint32_t* rows, size_t n, uint8_t* out_raw) {
     Impl& m = *impl_;
