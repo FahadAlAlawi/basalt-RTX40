@@ -581,6 +581,7 @@ constexpr int GMAX = 8;                          // entries per group (the MTP d
 // most GMAX of them (`min(..., GMAX)`): a longer window would drop entries without a word, which is why
 // MtpDrafter::record_forward guards its batch window against the same 8.
 static_assert(GMAX >= 8, "a draft window's group can exceed GMAX entries");
+constexpr int GU_ROWS = 32;                      // gate/up rows per block: 4 per warp
 constexpr int D_ROWS = 64;                       // down rows per block: 8 per warp
 
 // One activation chunk's contribution, `row_dot_s2_q8`'s inner body with the 32 int8 of the chunk already in
