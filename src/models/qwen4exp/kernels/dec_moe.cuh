@@ -782,7 +782,11 @@ template<int TG> int dm_glue1_blocks() {
 }
 
 // rows per down work item: native_down_multi_kernel's block rows at n_ff == 640
-template<int TD> __host__ __device__ constexpr int dm_down_rows() { return kDown40<TD> ? 32 : TD == 42 ? 16 : 8; }
+// rows per down work item: native_down_multi_kernel's block rows at n_ff == 640 only (its 8-lane body unrolls
+// K = 40 calls, its 16-lane one K = 20); every other width takes the general 8-rows-a-warp body.
+template<int TD> __host__ __device__ constexpr int dm_down_rows(int64_t n_ff) {
+    return n_ff == 640 ? (kDown40<TD> ? 32 : TD == 42 ? 16 : 8) : 8;
+}
 
 // The SwiGLU product and its q8_1 blocks for entries [e0, e1) into shared memory (swiglu_q8_1_entries_kernel's values).
 __device__ __forceinline__ void dm_swiglu_q8(const float* __restrict__ gate, const float* __restrict__ up, int e0,
@@ -807,7 +811,8 @@ __device__ __forceinline__ void dm_down_item(const uint8_t* rows, int e0, int e1
     const int nb = (int) (L.n_ff / Fmt<TD>::qk);
     (void) nb;
     [[maybe_unused]] const float sc = expert_out_scale<TD>(blob, L, 2);
-    if constexpr (kDown40<TD>) {   // K = 40 calls per row: 8 lanes a row
+    if constexpr (kDown40<TD>) {   // K = 40 calls per row, n_ff 640 only: 8 lanes a row
+        if (L.n_ff == 640) {
         const int rl = tid >> 3, r = rb * 32 + rl, t = tid & 7;
         if (r >= L.n_embd) return;
         const uint8_t* wr = rows + (size_t) rl * L.d_row;
@@ -837,7 +842,10 @@ __device__ __forceinline__ void dm_down_item(const uint8_t* rows, int e0, int e1
                     if (c < n && t == c) s_out[(e - e0 + c) * ROWS + rl] = s[c];
             }
         }
+        return;
+        }
     } else if constexpr (TD == 42) {
+        if (L.n_ff == 640) {
         const int rl = tid >> 4, r = rb * 16 + rl, t = tid & 15;
         if (r >= L.n_embd) return;
         const uint8_t* wr = rows + (size_t) rl * L.d_row;
@@ -867,7 +875,10 @@ __device__ __forceinline__ void dm_down_item(const uint8_t* rows, int e0, int e1
                     if (c < n && t == c) s_out[(e - e0 + c) * ROWS + rl] = s[c];
             }
         }
-    } else {
+        return;
+        }
+    }
+    {
         const int warp = tid >> 5, lane = tid & 31, r = rb * 8 + warp;
         if (r >= L.n_embd) return;
         const int hb = (int) (L.n_ff / 32);
@@ -906,8 +917,10 @@ constexpr int kDmSpan = 64;               // down rows per work item
 
 struct DmShared {
     alignas(16) uint32_t grid[2048];                       // the format's codebook grid (stage_iq_grid)
-    alignas(16) block_q8_1 hq[kDmMaxEnt * 20];             // one group's SwiGLU rows (n_ff == 640)
-    alignas(16) float out[kDmMaxEnt * kDmSpan];            // one item's rows per entry
+    // one group's SwiGLU rows: a single-card window holds kVerifyDmMaxRows tokens, one entry a token, so that many
+    // entries (16 x 16 q8_1 blocks at n_ff 512, 16 x 20 at 640)
+    alignas(16) block_q8_1 hq[kVerifyDmMaxRows * 20];
+    alignas(16) float out[kVerifyDmMaxRows * kDmSpan];     // one item's rows per entry
     int32_t ids[kDmCap], kind[kDmCap], first[kDmCap], cnt[kDmCap], gstart[kDmCap], gidx[kDmCap], pos[kDmCap];
     int32_t start[kDmCap + 1], tok[kDmCap], dst[kDmCap];
     unsigned long long gptr[kDmCap];
@@ -1047,7 +1060,7 @@ __device__ __forceinline__ void dm_experts_down(DmShared& sm, const NativeExpert
                                                 const DmWatch* watch) {
     const int tid = threadIdx.x;
     const int ng = gu.ng, nrb = gu.nrb;
-    constexpr int R = dm_down_rows<TD>(), SUB = kDmSpan / R;
+    const int R = dm_down_rows<TD>(L.n_ff), SUB = kDmSpan / R;
     const int nsp = (int) ((L.n_embd + kDmSpan - 1) / kDmSpan);
     int g_staged = -1;
     for (int it = b; it < ng * nsp; it += nb) {
@@ -1469,8 +1482,8 @@ constexpr int kTmaGuRows = 8, kTmaDownRows = 32;
 struct DmTmaShared {
     alignas(128) uint8_t stage[kTmaStages][kTmaStage];
     alignas(8) unsigned long long bar[kTmaStages];
-    alignas(16) block_q8_1 hq[kDmMaxEnt * 20];
-    alignas(16) float out[kDmMaxEnt * kTmaDownRows];
+    alignas(16) block_q8_1 hq[kVerifyDmMaxRows * 20];
+    alignas(16) float out[kVerifyDmMaxRows * kTmaDownRows];
     int32_t start[kDmCap + 1], tok[kDmCap], dst[kDmCap];
     unsigned long long gptr[kDmCap];
 };
@@ -1551,7 +1564,7 @@ __device__ int dm_experts_tma(DmTmaShared& sm, int ng, const block_q8_1* __restr
                 __syncthreads();
             }
             dm_bar_wait(&sm.bar[st], parity);
-            constexpr int R = dm_down_rows<TD>();
+            const int R = dm_down_rows<TD>(L.n_ff);
 #pragma unroll
             for (int sb = 0; sb < kTmaDownRows / R; ++sb)
                 dm_down_item<TD>(rows + (size_t) (sb * R) * L.d_row, e0, e1, sm.hq, L, c * (kTmaDownRows / R) + sb,

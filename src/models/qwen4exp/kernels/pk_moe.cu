@@ -150,7 +150,7 @@ __global__ void __launch_bounds__(256, 2) pk_moe_kernel(PkMoeArgs a, NativeExper
     }
 
     // down: item (group, 64-column span); a block takes the group's SwiGLU once its gate/up rows are all in
-    constexpr int R = dm_down_rows<TD>(), SUB = kPkSpan / R;
+    const int R = dm_down_rows<TD>(L.n_ff), SUB = kPkSpan / R;
     const int nsp = (int) ((L.n_embd + kPkSpan - 1) / kPkSpan);
     int g_staged = -1;
     for (int it = blockIdx.x; it < ng * nsp; it += gridDim.x) {
