@@ -452,6 +452,7 @@ static int a3b_bench() {
 // sets); the stamping build runs on the device's grid and the smallest, with its points checked to stay in their CTA's
 // record.  Random inputs; Q6_K and Q8_0 projections.
 static int a3b_parity() {
+    if (!K::hc_fused_supported()) { std::printf("mid_chain_parity --a3b-parity: no fused hc read on this device\n"); return 77; }
     namespace Q = basalt::models::qwen4exp;
     Q::active_shape_index_ref() = Q::kA3bShape;
     const int N = 2048, HV = 32, HK = 16, S = 128, C = 2 * HK * S + HV * S, ZV = HV * S, NQ = C, NZ = ZV, NO = N, NB = N / 256;

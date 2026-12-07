@@ -56,7 +56,6 @@ struct ModelGeometry {
 
     // MoE, on every layer
     int64_t n_expert = 512;
-    int64_t n_expert_used = 10;
     int64_t n_ff = 640;
     int64_t n_expert_used = 10;   ///< experts the router picks per token (`expert_used_count`; a dense model keeps the default, unused)
     /// A dense model has no routed experts (`qwen4exp.expert_count` absent or 0): each layer's feed-forward is a gated MLP, `ffn_gate`,

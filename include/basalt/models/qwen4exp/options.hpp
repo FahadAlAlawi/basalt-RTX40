@@ -9,6 +9,16 @@ namespace basalt::models::qwen4exp {
 
 struct Options : CommonOptions {
     Options() { ple_io = "auto"; }   // the n-gram table in RAM when it fits after the experts are placed, else direct
+    /// The forms the pack's weights are in, from its sections (qfn_run): the prompt path's readers and buffers follow them.
+    bool native_dense = false;   ///< the dense projections are native GGUF blocks (no int8 copy)
+    bool hc_bf16 = false;        ///< the hyper-connection matrices are BF16 (no int8 or FP8 copy)
+    /// The verifier's window rows, decided when the expert cache is sized (cache_size): the batch slots' whole draft
+    /// windows (kernels::verify_window_rows) when that leaves every expert resident, else the most rows that do; 0
+    /// before the decision.
+    int window_rows = 0;
+    /// The VRAM the start's batch-window graphs may take (QfnEngine::warm_batch_graphs), decided with window_rows from what
+    /// is left once every expert and the slots' context are placed; 0: none captured at the start.
+    int64_t window_graph_bytes = 0;
     int64_t ple_row_cache = 1 << 20;   ///< bounded row cache (rows of 90 B); 0 disables
     int ple_inflight = 256;   // the prompt path reads a chunk's rows at once, so the SSD stays busy
     double ple_delay_us = 0;           ///< fault injection: every row read completes no earlier than this

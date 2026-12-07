@@ -23,6 +23,9 @@ foreach(_a IN LISTS CMAKE_CUDA_ARCHITECTURES)
     message(FATAL_ERROR "CMAKE_CUDA_ARCHITECTURES is '${CMAKE_CUDA_ARCHITECTURES}': basalt builds for one compute capability, 8.9, 12.0, or 12.1 (peer-arch kernels are compiled separately)")
   endif()
 endforeach()
+# Ada fork: this tree builds and reports one capability, the card it runs on; the derivation upstream's root CMakeLists
+# does is here, before the A-arch choice and the compile definition read it.
+set(BASALT_CUDA_CC 89)
 # the architecture of the targets that use the FP4 / block-scaled tensor-core instructions
 if(BASALT_CUDA_CC LESS 90)
   set(BASALT_CUDA_ARCH_A "${BASALT_CUDA_CC}-real")

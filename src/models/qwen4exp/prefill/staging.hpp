@@ -112,6 +112,7 @@ struct Stager {
         dfile.close();
         for (int i = 0; i < kRing; ++i) {
             if (dma_done[i]) cudaEventDestroy(dma_done[i]);
+        }
         for (size_t i = 0; i < buf.size(); ++i)
             if (buf[i] && i < pinned.size() && pinned[i]) cudaFreeHost(buf[i]);
     }

@@ -968,6 +968,8 @@ bool hc_fp8_mix_has(const void* w) {
     return g_copies.count(w) != 0;
 }
 
+bool hc_fp8_mix_encoded_supported() { return tma_device(); }
+
 bool hc_fp8_mix_read(const HcFusedArgs& a, void* stream_) {
     const cudaStream_t stream = (cudaStream_t) stream_;
     Read r{};

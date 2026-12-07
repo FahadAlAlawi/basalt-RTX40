@@ -379,6 +379,7 @@ bool host_available_memory(HostMemory& m, const std::string& meminfo_arg, const 
         for (auto path = visible_group(mroot, v1_path); path.string().rfind(mroot.string(), 0) == 0;
              path = path.parent_path()) {
             std::ifstream limit_file(path / "memory.limit_in_bytes");
+            std::ifstream usage_file(path / "memory.usage_in_bytes");
             uint64_t cap = 0, usage = 0;
             if (limit_file >> cap && usage_file >> usage && cap < (1ull << 62)) {
                 const uint64_t raw_room = usage < cap ? cap - usage : 0;

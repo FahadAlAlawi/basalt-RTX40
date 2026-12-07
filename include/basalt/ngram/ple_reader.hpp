@@ -86,8 +86,6 @@ public:
     const uint8_t* ram_data() const;
     /// Table bytes held in RAM by `open_ram` (0 in direct mode or when closed).
     uint64_t ram_bytes() const;
-    /// Pointer to the RAM-mapped table bytes (nullptr in direct mode or when closed).
-    const uint8_t* ram_data() const;
 
     /// Start fetching `n` rows; row i's raw bytes land at `out_raw + row_bytes * i`. `out_raw` must stay valid
     /// until `collect` returns. Out-of-range rows produce zero bytes (the mmap path's behaviour).

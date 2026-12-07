@@ -229,12 +229,21 @@ struct PleTable::Impl {
     uint64_t table_offset = 0;
     uint32_t rb = PLE_ROW_BYTES;      // bytes per row
     int head_dim = PLE_HEAD_DIM;      // elements per row (160 for Flash-Next, 128 for Qwen4-35B)
-    void decode(const uint8_t* row, float* out) const {
+    // EXL3 rows: bits per value and each head's bias
+    int exl3_k = 0;
+    PleConsts consts{};
+    std::vector<float> head_bias;
+    const float* bias_of(uint32_t row) const {
+        int h = PLE_N_HEADS - 1;
+        while (h > 0 && row < consts.offset[h]) --h;
+        return head_bias.data() + (size_t) h * head_dim;
+    }
+    void decode(uint32_t index, const uint8_t* row, float* out) const {
         switch (fmt) {
         case PleFormat::EXL3:
             // an out-of-range row reads as zeros in both modes (the head bias is not added to it)
-            if (index >= n_rows) std::memset(out160, 0, (size_t) hd * sizeof(float));
-            else exl3_ring_dequant_row(row, exl3_k, bias_of(index), out160, hd);
+            if (index >= n_rows) std::memset(out, 0, (size_t) head_dim * sizeof(float));
+            else exl3_ring_dequant_row(row, exl3_k, bias_of(index), out, head_dim);
             break;
         case PleFormat::Q5_0:
             for (int b = 0; b < head_dim / 32; ++b) basalt::dequantize_q5_0(row + (size_t) b * 22, out + b * 32);
@@ -502,7 +511,7 @@ void PleTable::read_row(uint32_t row, float* out) const {
             std::memset(out, 0, (size_t) impl_->head_dim * sizeof(float));
             return;
         }
-        impl_->decode(raw, out);
+        impl_->decode(row, raw, out);
         impl_->bytes_read += impl_->rb;
         return;
     }
@@ -510,7 +519,7 @@ void PleTable::read_row(uint32_t row, float* out) const {
         std::memset(out, 0, (size_t) impl_->head_dim * sizeof(float));
         return;
     }
-    impl_->decode(impl_->data + (size_t) row * impl_->rb, out);
+    impl_->decode(row, impl_->data + (size_t) row * impl_->rb, out);
     impl_->bytes_read += impl_->rb;
 }
 
@@ -545,7 +554,7 @@ bool PleTable::collect(float* out2560, std::string& err) {
     if (impl_->mode == PleIo::Direct) {
         if (!impl_->reader.collect(t, err)) return false;
         for (int h = 0; h < PLE_N_HEADS; ++h)
-            impl_->decode(impl_->raw + (size_t) h * impl_->rb, out2560 + (size_t) h * impl_->head_dim);
+            impl_->decode(impl_->rows[h], impl_->raw + (size_t) h * impl_->rb, out2560 + (size_t) h * impl_->head_dim);
         impl_->bytes_read += (uint64_t) PLE_N_HEADS * impl_->rb;
         return true;
     }
@@ -606,7 +615,7 @@ bool PleTable::gather_rows(const uint32_t* rows, size_t n_tokens, float* out, st
         std::vector<uint8_t> raw(n * impl_->rb);
         const auto ticket = impl_->reader.issue(rows, n, raw.data());
         if (!impl_->reader.collect(ticket, err)) return false;
-        for (size_t i = 0; i < n; ++i) impl_->decode(raw.data() + i * impl_->rb, out + i * (size_t) impl_->head_dim);
+        for (size_t i = 0; i < n; ++i) impl_->decode(rows[i], raw.data() + i * impl_->rb, out + i * (size_t) impl_->head_dim);
         impl_->bytes_read += (uint64_t) n * impl_->rb;
         return true;
     }
@@ -658,7 +667,7 @@ bool PleTable::gather_batch(const uint32_t* rows, size_t n_tokens, float* out, s
         for (size_t i = 0; i < n_claimed; ++i) ok = impl_->reader.collect(claimed[i], err) && ok;
         if (!ok) return false;
         for (size_t i = 0; i < n; ++i)
-            impl_->decode(impl_->prefetch_raw + i * impl_->rb, out + i * (size_t) impl_->head_dim);
+            impl_->decode(impl_->prefetch_keys[i], impl_->prefetch_raw + i * impl_->rb, out + i * (size_t) impl_->head_dim);
         impl_->bytes_read += (uint64_t) n * impl_->rb;
         return true;
     }

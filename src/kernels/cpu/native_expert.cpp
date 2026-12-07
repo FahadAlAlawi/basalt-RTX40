@@ -112,43 +112,6 @@ void gu_rows_kq(const NativeFmt& f, const uint8_t* blob, const void* const* act,
     }
 }
 
-bool iq_any_exact_256_supported(int type) noexcept {
-    return iq256_supported(type) || iq1_256_supported(type);
-}
-
-void iq_any_exact_256_rows(int type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt,
-                           float* const* out, int r0, int r1) {
-    if (iq1_256_supported(type)) {
-        iq1_256_rows(type, w, row_bytes, n, act, nt, out, r0, r1);
-    } else {
-        iq_exact_256_rows(type, w, row_bytes, n, act, nt, out, r0, r1);
-    }
-}
-
-// Bit-exact AVX2 multi-token gate/up for IQ1/IQ2/IQ3/IQ4_XS layers (including mixed pairs and clamped/softcapped/GELU).
-void gu_rows_iq_exact_256(const NativeFmt& f, const uint8_t* blob, const void* const* act, int nt, float* const* ff,
-                          int r0, int r1) {
-    if (nt <= 0 || r0 >= r1) return;
-    const SwiGlu glu = glu_of(f);
-    constexpr int kTile = 64, kTok = 6;
-    float ub[kTok][kTile];
-    for (int t0 = 0; t0 < nt;) {
-        const int rem = nt - t0;
-        const int m = rem >= 7 ? 4 : rem;
-        for (int a = r0; a < r1; a += kTile) {
-            const int b = a + kTile < r1 ? a + kTile : r1;
-            float* up[kTok];
-            for (int t = 0; t < m; ++t) up[t] = ub[t];
-            iq_any_exact_256_rows(f.gu_type, blob, f.gu_row, (int) f.n_embd, act + t0, m, ff + t0, a, b);
-            iq_any_exact_256_rows(f.up_type, blob + f.up_off + (size_t) a * f.up_row, f.up_row, (int) f.n_embd,
-                                  act + t0, m, up, 0, b - a);
-            for (int t = 0; t < m; ++t)
-                for (int r = a; r < b; ++r) ff[t0 + t][r] = swiglu(glu, ff[t0 + t][r], ub[t][r - a]);
-        }
-        t0 += m;
-    }
-}
-
 // MXFP8 (type 46) rows: each token's activation is converted once, a weight block decoded once for every token of the
 // call (the vec_dot of the table is single-token), and each token's dot is that vec_dot's bits.  `out[t][r]`, r in [r0, r1).
 constexpr int kMx8Tok = 8;

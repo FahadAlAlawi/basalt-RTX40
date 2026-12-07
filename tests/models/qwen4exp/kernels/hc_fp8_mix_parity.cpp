@@ -39,6 +39,10 @@ struct Out {
 }  // namespace
 
 int main() {
+    if (!K::hc_fp8_mix_encoded_supported()) {
+        std::printf("hc_fp8_mix_parity: the encoded route needs TMA (sm_90+); the stream route covers T <= 2 only\n");
+        return 77;
+    }
     std::mt19937 rng(7u);
     std::normal_distribution<float> nd(0.f, 1.f);
     auto codes = [&](size_t n) {
