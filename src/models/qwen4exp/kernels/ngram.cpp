@@ -499,6 +499,20 @@ bool PleTable::host_view(PleHostView& v) const {
     return true;
 }
 uint64_t PleTable::rows() const { return impl_->n_rows; }
+uint64_t PleTable::table_bytes() const { return impl_->n_rows * (uint64_t) impl_->rb; }
+
+bool PleTable::lock_in_ram(std::string& err, const std::string& source) {
+    if (impl_->mode != PleIo::Direct) return true;
+    // staged beside the direct reader, which keeps serving until the table is in RAM and stays as it was on a failure
+    basalt::ngram::PleReader staged;
+    if (!staged.open_ram(source.empty() ? impl_->path : source, impl_->table_offset, impl_->n_rows, err, impl_->rb, /*lock=*/true)) return false;
+    wait_prefetches();
+    impl_->reader.swap(staged);   // `staged` now holds the direct reader and closes it on return
+    impl_->data = impl_->reader.ram_data();
+    impl_->locked = impl_->reader.locked();
+    impl_->mode = PleIo::Mmap;
+    return true;
+}
 int PleTable::head_dim() const { return impl_->head_dim; }
 uint64_t PleTable::bytes_read() const { return impl_->bytes_read; }
 
