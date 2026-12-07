@@ -1679,7 +1679,7 @@ void gqa_window_attn(const float* q, const uint16_t* k_cache, const uint16_t* v_
                      int64_t pos0, int T, int64_t hi, int64_t window, int64_t cap, float* scratch, int64_t scratch_cells,
                      float* out, void* stream, bool block, KvInt8 q8, bool causal) {
     if (T < 1 || T > kGqaMaxWindow || n_kv < 1 || n_head % n_kv || n_head / n_kv > GMAX || window <= 0 ||
-        (head_dim != 128 && head_dim != 256) || pos0 < 0 || cap <= 0 || hi < pos0 + T || min_pos < 0 || min_pos > pos0 ||
+        (head_dim != 128 && head_dim != 256) || pos0 < 0 || cap <= 0 || hi < pos0 + T ||
         q8.fp4) {
         basalt::log::error("basalt", "gqa_window_attn: invalid arguments");
         std::exit(1);

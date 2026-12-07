@@ -73,7 +73,8 @@ void Prefill::Run::Chunk::Experts::Group::flush() {
 
 bool Prefill::Run::Chunk::Experts::Group::compute_mmq(size_t j, const uint8_t* blob_dev, int slot) {
     const size_t q = j % MMQ_GROUP;
-    const bool scaled = lay.native && lay.fmt[(size_t) l].tail != 0;
+    const auto& f = lay.fmt[(size_t) l];
+    const bool scaled = lay.native && f.tail != 0;
     bool zero_copy = false;
     const void* w_ptrs_h[3 * MMQ_GROUP];
     if (group_gather) {

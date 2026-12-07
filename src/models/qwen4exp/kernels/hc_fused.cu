@@ -8,7 +8,9 @@
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
 #include "basalt/kernels/pdl.hpp"
+#include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/q8_1_finite.hpp"
+#include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
 
 #include <cooperative_groups.h>
 #include <cuda.h>
@@ -1369,7 +1371,7 @@ __global__ void __launch_bounds__(THREADS, 1) hc_fused_kernel(const __grid_const
 #endif
             }
 #if __CUDA_ARCH__ >= 900
-            mbar_wait(&bars[0], up_ph);
+            mbar_wait(&dbars[0], up_ph);
             stamp<DBG>(dbg, b, 10, tid);
             up_ph ^= 1u;
 #else
@@ -1379,7 +1381,7 @@ __global__ void __launch_bounds__(THREADS, 1) hc_fused_kernel(const __grid_const
             __syncthreads();
             stamp<DBG>(dbg, b, 2, tid);
             hc_up_main_mma8<T, DBG, I8>(a, sl, tid, smem, dbg, b, lst ? lsm : L.cnp, lst ? lsm + T * CN_HS * CN_ROWS : L.cns,
-                                    item == it.up, lst ? &lbar : nullptr, lo_ph, &bars[0], up_ph,
+                                    item == it.up, lst ? &lbar : nullptr, lo_ph, &dbars[0], up_ph,
                                     I8 ? s_udw : nullptr);
             up_ph ^= 1u;
             if (lst) lo_ph ^= 1u;

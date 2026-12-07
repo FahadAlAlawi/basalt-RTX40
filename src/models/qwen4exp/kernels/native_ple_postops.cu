@@ -165,6 +165,32 @@ constexpr bool ple_widths_built() {
         if (s.embd != 2560 && s.embd != 2048) return false;
     return true;
 }
+// ---- the verify window: native_gr_post's write, the rows' norms and gate (block per row), then the conv, residual
+// and history (thread per channel); each expression as the per-token kernels write it
+__device__ __forceinline__ float post_sigmoid(float x) { return 1.0f / (1.0f + expf(-x)); }
+// weighted_rms_norm<1024>'s scale for a row of n_cols held as x[j] = column tid + 1024 j
+__device__ __forceinline__ float win_rms_scale(const float (&x)[3], int n_cols, float epsilon, float* sums) {
+    const int tid = threadIdx.x;
+    float partial = 0.0f;
+#pragma unroll
+    for (int j = 0; j < 3; ++j) {
+        const int col = tid + j * 1024;
+        if (col < n_cols) {
+            const float value = x[j];
+            partial += value * value;
+        }
+    }
+    partial = norm_warp_sum(partial);
+    const int lane = tid % 32;
+    __syncthreads();   // sums of a previous call are read
+    if (lane == 0) sums[tid / 32] = partial;
+    __syncthreads();
+    partial = 0.0f;
+    if (lane < 1024 / 32) partial = sums[lane];
+    partial = norm_warp_sum(partial);
+    const float mean = partial / n_cols;
+    return rsqrtf(mean + epsilon);
+}
 struct PleWinRows {
     float* R; const float* bo; const float* inject; const float* key; const float* value;
     const float *norm_key, *norm_query, *norm_conv;
