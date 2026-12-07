@@ -576,11 +576,11 @@ namespace {
 // arithmetic is `row_dot_s2_q8`'s, chunk by chunk in the same lane order, so every entry is bitwise the per-entry
 // hit kernel's.
 constexpr int GU_CHUNKS = (H / 32 + 31) / 32;   // 3: chunks of a gate/up row per lane (80 chunks / 32 lanes)
-constexpr int GMAX = kVerifyMaxT;                // entries per group (tokens routed to one expert in a window)
+constexpr int GMAX = 8;                          // entries per group (the MTP draft window's rows: a token routes to an expert once)
 // a group holds one entry per token of the window routed to its expert, and the kernels below keep at
-// most GMAX of them (`min(..., GMAX)`): a longer window would drop entries without a word.
-static_assert(GMAX >= kVerifyMaxT, "a verify window's group can exceed GMAX entries");
-constexpr int GU_ROWS = 32;                      // gate/up rows per block: 4 per warp
+// most GMAX of them (`min(..., GMAX)`): a longer window would drop entries without a word, which is why
+// MtpDrafter::record_forward guards its batch window against the same 8.
+static_assert(GMAX >= 8, "a draft window's group can exceed GMAX entries");
 constexpr int D_ROWS = 64;                       // down rows per block: 8 per warp
 
 // One activation chunk's contribution, `row_dot_s2_q8`'s inner body with the 32 int8 of the chunk already in

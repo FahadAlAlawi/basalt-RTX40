@@ -268,6 +268,8 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
             bf16_gemv_fp32_mmvf(mixed_ + t * N, bf16("mlp.gate.weight"), logits_ + t * mtp_n_expert_, (int) N, (int) mtp_n_expert_, cs);
             native_router_top10_multi(logits_ + t * mtp_n_expert_, ids_ + t * K, w_ + t * K, 1, cs, (int) mtp_n_expert_, (int) K);
         }
+        // the grouped experts hold at most 8 rows per expert group (s2_expert_grouped's GMAX)
+        if (T > 8) { err = "mtp: the draft window exceeds the grouped kernel's group size (8 rows; lower --drafter-spec)"; return false; }
         moe_group_resident(ids_, (int) (T * K), (int) K, experts_, (int64_t) g.s2_blob_bytes(), grp_ptr_,
                            grp_start_, grp_counts_, hit_dst_, hit_slot_, cs, expert_ptrs_, m_ehits_);
         quantize_q8_0_scaled(mixed_, hit_xq_, hit_xs_, (int64_t) T * N, cs);

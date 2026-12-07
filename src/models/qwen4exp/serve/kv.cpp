@@ -5,6 +5,13 @@
 
 namespace basalt::models::qwen4exp::serve {
 
+namespace {
+// The fork's engine parks idle conversations at its request boundary (session_engine's park_idle_for), so the
+// elastic cache's pre-map parking yields nothing here: the map/shrink retry below does the work.
+int64_t park_idle(const basalt::core::SessionState*, int64_t, bool, std::string&) { return 0; }
+}  // namespace
+
+
 // the expert cache never shrinks below the slots the prompt path's smallest loan needs (a 256-token chunk, and
 // the 128 slots a loan leaves), so the next prompt can always be read
 int64_t QfnEngine::cache_floor_slots() {
@@ -298,12 +305,6 @@ bool QfnEngine::kv_fit(basalt::core::SessionState& s, int64_t cells, std::string
         basalt::core::gpu_mem_info(&free_b, &total_b);
         return (int64_t) free_b - reserve_b;
     };
-namespace {
-// The fork's engine parks idle conversations at its request boundary (session_engine's park_idle_for), so the
-// elastic cache's pre-map parking yields nothing here: the map/shrink retry below does the work.
-int64_t park_idle(const basalt::core::SessionState*, int64_t, bool, std::string&) { return 0; }
-}  // namespace
-
     int64_t room = read_room();
     if (!shrink && add > room) { e.clear(); return false; }
     // the KV of idle conversations whose time is up goes before the expert cache's slots, any idle one's before
