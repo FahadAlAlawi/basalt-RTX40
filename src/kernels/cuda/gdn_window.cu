@@ -804,7 +804,6 @@ static void by_width(int n_embd, int max_t, L launch) {
     else if (n_embd == 2048) by_rows<K, 8>(max_t, launch);
     else by_rows<K, 10>(max_t, launch);
 }
-#if !DM_REC_NO_CLUSTERS
 template<int MAXT, int NJ> struct RecK { static constexpr auto f = rec_kernel<MAXT, NJ>; };
 template<int MAXT, int NJ> struct SplitK { static constexpr auto f = rec_split_kernel<MAXT, NJ>; };
 template<int MAXT, int NJ> struct SegK { static constexpr auto f = rec_seg_kernel<MAXT, NJ>; };
@@ -844,16 +843,10 @@ void dec_gdn_rec(const DecRecArgs& a, int n_tok, void* stream) {
     }
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) { basalt::log::error("basalt", "dec_gdn_rec: %s", cudaGetErrorString(e)); std::exit(1); }
-#else
-    (void) a; (void) n_tok; (void) stream;
-    basalt::log::error("basalt", "dec_gdn_rec requires sm_90+ thread-block clusters");
-    std::exit(1);
-#endif
 }
 
 void dec_gdn_rec_seg(const DecRecArgs& a, const SegRow* rows, size_t state_off, int n_rows, int max_n, void* stream,
                      const SegDst* dst, size_t off_c, size_t off_hv) {
-#if !DM_REC_NO_CLUSTERS
     if (n_rows < 1 || max_n < 1 || max_n > kDecMaxT || !rows || !dec_gdn_rec_supported(a.n_embd) || a.h_k <= 0 ||
         a.h_v % a.h_k != 0 || a.nk != 0) {
         basalt::log::error("basalt", "dec_gdn_rec_seg: invalid arguments");
@@ -869,11 +862,6 @@ void dec_gdn_rec_seg(const DecRecArgs& a, const SegRow* rows, size_t state_off, 
     by_width<SegK>(a.n_embd, max_n, [&](auto k) { launch_pdl(k, grid, block, 0, s, a, rows, state_off, dst, off_c, off_hv); });
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) { basalt::log::error("basalt", "dec_gdn_rec_seg: %s", cudaGetErrorString(e)); std::exit(1); }
-#else
-    (void) a; (void) rows; (void) state_off; (void) n_rows; (void) max_n; (void) stream; (void) dst; (void) off_c; (void) off_hv;
-    basalt::log::error("basalt", "dec_gdn_rec_seg requires sm_90+ thread-block clusters");
-    std::exit(1);
-#endif
 }
 
 void dec_gdn_gates(const DecRecArgs& a, int n_tok, float* gates, void* stream) {
@@ -881,7 +869,6 @@ void dec_gdn_gates(const DecRecArgs& a, int n_tok, float* gates, void* stream) {
         basalt::log::error("basalt", "dec_gdn_gates: invalid arguments");
         std::exit(1);
     }
-#if BASALT_CUDA_CC >= 90
     const dim3 grid((unsigned) a.h_v, (unsigned) ((n_tok + 3) / 4));
     const cudaStream_t s = (cudaStream_t) stream;
     if (a.n_embd == 5120) launch_pdl(gates_kernel<20>, grid, dim3(128), 0, s, a, n_tok, gates);
@@ -889,11 +876,6 @@ void dec_gdn_gates(const DecRecArgs& a, int n_tok, float* gates, void* stream) {
     else launch_pdl(gates_kernel<10>, grid, dim3(128), 0, s, a, n_tok, gates);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) { basalt::log::error("basalt", "dec_gdn_gates: %s", cudaGetErrorString(e)); std::exit(1); }
-#else
-    (void) a; (void) n_tok; (void) gates; (void) stream;
-    basalt::log::error("basalt", "dec_gdn_gates requires sm_90+ build");
-    std::exit(1);
-#endif
 }
 
 void dec_gdn_rec_seg_split(const DecRecArgs& a, const SegRow* rows, size_t state_off, int n_rows, int max_n, int n_tok,
@@ -903,7 +885,6 @@ void dec_gdn_rec_seg_split(const DecRecArgs& a, const SegRow* rows, size_t state
         basalt::log::error("basalt", "dec_gdn_rec_seg_split: invalid arguments");
         std::exit(1);
     }
-#if BASALT_CUDA_CC >= 90
     const cudaStream_t s = (cudaStream_t) stream;
     const auto launch = [&](auto conv, auto rec) {
         launch_pdl(conv, dim3((unsigned) (a.h_k + a.h_v), (unsigned) n_rows), dim3(S), 0, s, a, rows, state_off, dst, off_c, off_hv,
@@ -918,11 +899,6 @@ void dec_gdn_rec_seg_split(const DecRecArgs& a, const SegRow* rows, size_t state
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) { basalt::log::error("basalt", "dec_gdn_rec_seg_split: %s", cudaGetErrorString(e)); std::exit(1); }
     dec_gdn_rec_norm(a, n_tok, stream);
-#else
-    (void) a; (void) rows; (void) state_off; (void) n_rows; (void) max_n; (void) n_tok; (void) stream; (void) dst; (void) off_c; (void) off_hv; (void) gates;
-    basalt::log::error("basalt", "dec_gdn_rec_seg_split requires sm_90+ build");
-    std::exit(1);
-#endif
 }
 
 void dec_gdn_rec_split(const DecRecArgs& a, int n_tok, void* stream) {

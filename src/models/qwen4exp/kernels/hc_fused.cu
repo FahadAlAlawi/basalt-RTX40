@@ -2065,10 +2065,7 @@ bool hc_fused_supported_a3b();
 void hc_fused_set_debug_a3b(unsigned long long* dbg);
 // both widths' builds set up together: the first read may run inside a graph capture, and the fused
 // kernels only run when the active geometry matches this build's constants
-bool hc_fused_supported() {
-    const auto& g = basalt::core::active_geometry();
-    return dev_info().ok && hc_fused_supported_a3b() && g.n_embd == N && g.hc == HC && g.hc_lr == LR;
-}
+bool hc_fused_supported() { return dev_info().ok && hc_fused_supported_a3b(); }
 void hc_fused_init() { (void) hc_fused_supported(); }
 void hc_fused_set_debug(unsigned long long* dbg) {
     g_dbg = dbg;
