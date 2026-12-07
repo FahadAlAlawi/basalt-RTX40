@@ -488,6 +488,7 @@ bool QfnEngine::xq_round(std::vector<Swap>* ranked) {
         uint64_t off = 0;
         if (xchg) {
             uint8_t* dst = src.spare_take(s.lout, off);
+            const size_t bytes = (size_t) lay.blob_bytes(s.lout);
             if (dst == nullptr) {
                 if (evict_l >= 0) {   // the exchange found no place: the resident copy stays
                     xchg = false;
@@ -498,7 +499,6 @@ bool QfnEngine::xq_round(std::vector<Swap>* ranked) {
                     return true;   // no free place: a later round
                 }
             } else {
-                const size_t bytes = (size_t) lay.blob_bytes(s.lout);
                 if (cudaMemcpyAsync(dst, xcache.device_slot(slot), bytes,
                                     cudaMemcpyDeviceToHost, adapt_stream) != cudaSuccess) {
                     basalt::log::error("basalt serve", "an eviction copy failed (layer %d, slot %d): %s",
@@ -511,7 +511,6 @@ bool QfnEngine::xq_round(std::vector<Swap>* ranked) {
                     ram_claimed[(size_t) evict_l * g.n_expert + evict_e] = 1;
                     ++demote_vg->cursor;
                 }
-            }
             }
             if (timing) adapt_out_bytes.fetch_add(bytes, std::memory_order_relaxed);
         }

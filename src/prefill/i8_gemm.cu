@@ -280,8 +280,11 @@ __global__ void __launch_bounds__(C::NT, 1) gemm_kernel(const __grid_constant__ 
                         mma_s8(acc[mt][mr], af[slot][mt][0], af[slot][mt][1], af[slot][mt][2], af[slot][mt][3], bf[slot][mr][0],
                                bf[slot][mr][1]);
             }
-            // the stage's reads (generic proxy) are ordered before the producer's async-proxy refill
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
+            // the stage's reads (generic proxy) are ordered before the producer's async-proxy refill (below 9.0 the
+            // __syncthreads() under it orders every warp's reads against the refill)
             asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
+#endif
             // release once every lane of the warp has finished its shared reads
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
             __syncwarp();

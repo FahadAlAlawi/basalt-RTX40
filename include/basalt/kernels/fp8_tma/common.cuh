@@ -260,6 +260,7 @@ __device__ __forceinline__ void tma_load_2d(void* destination, const CUtensorMap
 }
 #else
 __device__ __forceinline__ void cta_mbarrier_arrive_expect_tx(std::uint64_t*, std::uint32_t) { __trap(); }
+__device__ __forceinline__ void cta_fence_reads_before_refill() { __trap(); }
 __device__ __forceinline__ void cta_mbarrier_fence_init() { __trap(); }
 __device__ __forceinline__ void tma_load_2d(void*, const CUtensorMap*, int, int, std::uint64_t*) { __trap(); }
 #endif
