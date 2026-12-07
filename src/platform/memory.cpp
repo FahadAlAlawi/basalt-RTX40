@@ -378,10 +378,10 @@ bool host_available_memory(HostMemory& m, const std::string& meminfo_arg, const 
         const std::filesystem::path mroot = root / "memory";
         for (auto path = visible_group(mroot, v1_path); path.string().rfind(mroot.string(), 0) == 0;
              path = path.parent_path()) {
-            std::ifstream limit_file(path / "memory.limit_in_bytes");
-            std::ifstream usage_file(path / "memory.usage_in_bytes");
             uint64_t cap = 0, usage = 0;
-            if (limit_file >> cap && usage_file >> usage && cap < (1ull << 62)) {
+            // the same strict counter parse as v2: a numeric prefix is a malformed file, not a reading
+            if (read_cgroup_counter(path / "memory.limit_in_bytes", cap) &&
+                read_cgroup_counter(path / "memory.usage_in_bytes", usage) && cap < (1ull << 62)) {
                 const uint64_t raw_room = usage < cap ? cap - usage : 0;
                 uint64_t room = raw_room;
                 CgroupMemoryStat stat;
