@@ -379,9 +379,11 @@ bool host_available_memory(HostMemory& m, const std::string& meminfo_arg, const 
         for (auto path = visible_group(mroot, v1_path); path.string().rfind(mroot.string(), 0) == 0;
              path = path.parent_path()) {
             uint64_t cap = 0, usage = 0;
-            // the same strict counter parse as v2: a numeric prefix is a malformed file, not a reading
-            if (read_cgroup_counter(path / "memory.limit_in_bytes", cap) &&
-                read_cgroup_counter(path / "memory.usage_in_bytes", usage) && cap < (1ull << 62)) {
+            // the same strict counter parse as v2: a numeric prefix is a malformed file, not a reading.  A
+            // finite limit with an unreadable or malformed usage leaves the room unknown (refused, as v2);
+            // a group without a limit (or an unlimited one, near 2^63) needs no usage reading.
+            if (read_cgroup_counter(path / "memory.limit_in_bytes", cap) && cap < (1ull << 62)) {
+                if (!read_cgroup_counter(path / "memory.usage_in_bytes", usage)) return false;
                 const uint64_t raw_room = usage < cap ? cap - usage : 0;
                 uint64_t room = raw_room;
                 CgroupMemoryStat stat;
