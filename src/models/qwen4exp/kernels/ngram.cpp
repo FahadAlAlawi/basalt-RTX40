@@ -335,7 +335,8 @@ bool PleTable::open(const std::string& gguf_path, std::string& err, const PleIoO
         return false;
     }
     const uint32_t blocks = (uint32_t) (impl_->head_dim / 32);
-    impl_->rb = impl_->fmt == PleFormat::Q8_0 ? blocks * 34u
+    impl_->rb = impl_->fmt == PleFormat::EXL3 ? (uint32_t) ple_exl3_row_bytes(impl_->exl3_k, impl_->head_dim)
+              : impl_->fmt == PleFormat::Q8_0 ? blocks * 34u
               : impl_->fmt == PleFormat::Q5_0 ? blocks * 22u
               : impl_->fmt == PleFormat::Q5_1 ? blocks * 24u
               : impl_->fmt == PleFormat::BF16 ? (uint32_t) (impl_->head_dim * 2) : blocks * 18u;
