@@ -62,9 +62,10 @@ struct Verifier::WindowRecorder {
     // each hyper-connection read (and the FFN read's router) as one kernel; the next read's w_norm is prefetched into
     // L2 at its end
     const bool dec_hc = kernels::hc_fused_supported();
-    // on sm_89 (56 SMs, no PDL) fusing the FFN read + router holds all SMs and blocks shared_expert overlap;
-    // keep the attention-side read + inline q8_1 fused, and leave FFN read + router overlapped with shared_expert.
-    const bool dec_hc_ffn = (BASALT_CUDA_CC >= 90) && dec_hc;
+    // both reads fused, as at v0.3.3: the Ada work left the FFN read to gr_read_group on this card (56 SMs, no PDL)
+    // so the router would not hold every SM while the shared expert ran, but the two reads are not interchangeable in
+    // a verify window - see the flash packs' NaN between a layer's FFN write and the next layer's mixed rows
+    const bool dec_hc_ffn = dec_hc;
     // the dense chain's kernels (pdl.hpp) may start during the previous kernel's tail.  Only where that previous kernel
     // is one of them or another plain kernel; never with the profile's stamps.
     const bool pdl = v_.pdl_rec_ && !v_.prof_on_;
