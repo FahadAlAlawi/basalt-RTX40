@@ -125,9 +125,9 @@ class Qwen4Exp(Arch):
 
     def license(self, kv):
         """The model's license, with its full text (the license requires it in every copy)."""
-        glic = (kv.get("general.license") or "").strip()
-        if glic and glic.lower() == "apache-2.0":
-            lic = {"name": "Apache-2.0"}
+        declared = str(kv.get("general.license", "")).lower()
+        if declared == "apache-2.0" or (not declared and kv.get("qwen4exp.embedding_length") == QWEN4_35B_WIDTH):
+            lic = {"name": "Apache License 2.0", "text": APACHE_TEXT}
         else:
             lic = {"name": "Qwen Community License 1.0", "text": LICENSE_TEXT}
         if kv.get("general.quantized_by"):

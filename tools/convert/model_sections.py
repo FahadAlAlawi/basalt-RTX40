@@ -27,6 +27,7 @@ sys.path.insert(0, str(HERE))
 import ggufq  # noqa: E402
 from arch import for_architecture  # noqa: E402
 from gguf_reader import GGUFFile, TensorInfo  # noqa: E402
+from model_file import ModelWriter  # noqa: E402
 
 
 class ConvertError(Exception):

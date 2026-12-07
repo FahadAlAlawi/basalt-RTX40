@@ -135,7 +135,7 @@ void gpu_part(const std::vector<Expert>& ex, std::mt19937& rng) {
     const k::NativeExpertLayout LM = k::native_expert_layout(TG, TD, H, FF, 0.0f, TU), LA = k::native_expert_layout(TG, TD, H, FF),
                                 LB = k::native_expert_layout(TU, TD, H, FF);
     check(k::native_expert_supported(TG, TD, H, FF, TU) && k::dec_moe_formats_ok(TG, TD, H, FF, TU) &&
-              k::dec_moe_glue_ok(LM) && !k::native_expert_supported(TG, TD, H, FF, 18) &&
+              k::dec_moe_glue_ok(LM) && !k::native_expert_supported(TG, TD, H, FF, 2) &&
               !k::dec_moe_formats_ok(TG, 20, H, FF, TU),
           "IQ2_S + IQ2_XXS / Q2_0 is covered (grouped, persistent, glue); other mixes are not");
     // the three layouts' blobs, one slot each per expert

@@ -136,6 +136,7 @@ void run(const Geo& g, const std::vector<int>& seg, bool use_dst, GdnGate gate, 
                 const size_t r0 = (size_t) first[k].row0;
                 DecRecArgs ak = b;
                 ak.state = states[k];
+                ak.tree_parent = first[k].tree_parent;
                 ak.qkv += r0 * C; ak.x += r0 * E; ak.z += r0 * VD;
                 if (!use_dst) {
                     ak.h += r0 * C; ak.gate += r0 * g.h_v; ak.beta += r0 * g.h_v;
