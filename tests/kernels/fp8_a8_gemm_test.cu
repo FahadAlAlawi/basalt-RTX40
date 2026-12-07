@@ -239,6 +239,15 @@ int main(int argc, char** argv) {
         std::printf("fp8_a8_gemm_test: no CUDA device, skipped\n");
         return 77;
     }
+    // the product this test drives is the TMA kernel (its own occupancy and barrier accounting); below compute
+    // capability 9.0 the launch sites would have no tensor map to build. The Ada cp.async product is the library's
+    // PlainOf dispatch and is covered by fp8_gemm_test, so this fixture skips rather than measuring a stand-in.
+    int cc_major = 0;
+    ck(cudaDeviceGetAttribute(&cc_major, cudaDevAttrComputeCapabilityMajor, 0), "device major");
+    if (cc_major < 9) {
+        std::printf("fp8_a8_gemm_test: the TMA product needs sm_90+, skipped (the Ada cp.async product is fp8_gemm_test's)\n");
+        return 77;
+    }
     const Inputs in = make_inputs();
     uint8_t *dx = nullptr, *dw = nullptr;
     float *dxs = nullptr, *dy = nullptr;
