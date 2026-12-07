@@ -577,7 +577,7 @@ public:
                             }))
                 return false;
         }
-        if (!dspark_.init(m_.dspark(), g_, m_.context(), std::max(call_rows, kPromptChunk), sh_->tap, m_.flags().diag_dump,   // DSPARK HOOK
+        if (!dspark_.init(m_.dspark(), g_, m_.context(), call_rows, sh_->tap, m_.flags().diag_dump,   // DSPARK HOOKS
                           kv_floor(), err, m_.zha_on()))
             return false;
         count_backed();
