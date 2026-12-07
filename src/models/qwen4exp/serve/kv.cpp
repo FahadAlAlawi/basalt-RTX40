@@ -1,4 +1,5 @@
 // src/models/qwen4exp/serve/kv.cpp - kv operations.
+#include "basalt/core/device_copy.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "qfn_engine.hpp"
@@ -121,6 +122,8 @@ bool QfnEngine::move_routed_below(int64_t first, const char* why, std::string& e
     }
     if (moved > 0 && cudaStreamSynchronize(adapt_stream) != cudaSuccess)
         return give_up(std::string("moving experts out of the cache's tail: ") + cudaGetErrorString(cudaGetLastError()));
+    if (!basalt::core::cuda_checkpoint("moving experts out of the cache's tail"))
+        return give_up("moving experts out of the cache's tail: the device reported an error");
     serve_loans::settle_trades(host_res.data(), (int32_t) g.n_expert, issued, true, basalt::core::kNotResident);
     const std::string ram_note = from_ram > 0 ? std::to_string(from_ram) + " from RAM, " : std::string();
     basalt::log::info("basalt batch", "%s: %lld of the %lld routed experts in the cache's last %lld slots moved "
