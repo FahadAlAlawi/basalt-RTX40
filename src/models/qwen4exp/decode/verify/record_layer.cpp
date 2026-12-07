@@ -130,7 +130,7 @@ bool Verifier::WindowRecorder::pre(int64_t step) {
             a.eps = EPS; a.lo = v_.lo_ + t * g.hc_lr; a.rs = v_.rs_ + t * HC;
             a.inject_out = inj_out + t * HC; a.mixed = v_.mixed_ + t * N;
         }
-        fused_gr_read_multi(fa, n, v_.xn_, cs, v_.prof_on_ ? v_.prof_ : nullptr,
+        fused_gr_read_multi(fa.data(), n, v_.xn_, cs, v_.prof_on_ ? v_.prof_ : nullptr,
                             (int) (step * kProfPer + (half == 0 ? 27 : 30)));
     };
     auto hc_args = [&](int half, bool apply, float* inj_prev, float* inj_out) {
@@ -238,11 +238,13 @@ bool Verifier::WindowRecorder::pre(int64_t step) {
         }
     }
     stamp(step, 1);
-    if (v_.dflash2_ != nullptr && (!loop_adapter().loaded() || loop_adapter().step(step).is_final_pass)) {
-        if (const int slot = v_.dflash2_->tap_slot((int) l); slot >= 0) {
-            cudaMemcpyAsync(v_.dflash2_->verify_tap_ptr(slot), v_.mixed_,
-                            (size_t) n * (size_t) N * sizeof(float), cudaMemcpyDeviceToDevice, cs);
-        }
+    // the block drafter's taps of layer l - 1: layer l's block input (the hc read's mixed rows), what the drafter was
+    // trained on; a loop's passes write the taps on their last pass only
+    if (!loop_adapter().loaded() || loop_adapter().step(step).is_final_pass) {
+        for (size_t k = 0; k < v_.df_layers_.size() && v_.df_taps_ != nullptr; ++k)
+            if (v_.df_layers_[k] + 1 == l)
+                cudaMemcpy2DAsync(v_.df_taps_ + k * N, (size_t) v_.df_ld_ * sizeof(float), v_.mixed_, (size_t) N * sizeof(float),
+                                  (size_t) N * sizeof(float), (size_t) n, cudaMemcpyDeviceToDevice, cs);
     }
     if (gs_ring) {
         if (!read_q8) native_quantize_q8_1(v_.mixed_, v_.xq_, (int) N, n, cs);

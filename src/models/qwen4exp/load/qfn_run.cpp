@@ -6,7 +6,8 @@
 #include "basalt/core/device.hpp"
 #include "basalt/core/prompt_stage.hpp"
 #include "basalt/core/shipped_profiles.hpp"
-#include "basalt/models/qwen4exp/decode/dflash2.hpp"
+#include "basalt/kernels/cpu/exl3_cpu.hpp"
+#include "basalt/kernels/exl3_kernels.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "basalt/platform/compiler.hpp"
 #include "basalt/platform/file.hpp"
@@ -56,23 +57,28 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
                 o.expert_profile_save.clear();
             }
         }
-        const bool has_mtp = !srcs.mtp_dense.empty() && !srcs.mtp_dense_index.empty() && !srcs.mtp_experts.empty();
-        const bool has_dflash2 = basalt::core::QfnDflash2::present(model_file);
-        if (o.drafter == "dflash2") {
-            if (!has_dflash2) return fatal_start_error(o.model + " has no dflash2/data section (--drafter dflash2)");
-            const bool split_req = o.gpus.mode == basalt::program::GpuMode::Split && !o.gpus.diag_same;
-            if (split_req || o.batch > 0)
-                return fatal_start_error("--drafter dflash2 currently requires single GPU without --batch");
-            o.dflash2 = true;
-        } else if (o.drafter == "mtp") {
-            if (!has_mtp) return fatal_start_error(o.model + " has no mtp section (--drafter mtp)");
-            o.mtp = o.model;
-        } else {
-            // auto: prefer dflash2 when present on single GPU without --batch; otherwise mtp
-            const bool split_req = o.gpus.mode == basalt::program::GpuMode::Split && !o.gpus.diag_same;
-            if (has_dflash2 && !split_req && o.batch <= 0) o.dflash2 = true;
-            else if (has_mtp) o.mtp = o.model;
+        // the hyper-connection matrices' copies: the 2048-wide shape's FP8 rows (hc_fp8, their only form), else the
+        // 8-bit copies (hc8)
+        if (!basalt::core::hc_fp8_read(model_file, merr)) return fatal_start_error(o.model + ": " + merr);
+        const bool hc_fp8 = basalt::core::hc_fp8_loaded();
+        if (srcs.dense.empty() || srcs.dense_index.empty() || (!hc_fp8 && srcs.hc8.empty()) ||
+            (!dense_pack && (srcs.experts.empty() || srcs.experts_layout.empty()))) {
+            return fatal_start_error(o.model + (dense_pack ? " lacks the dense, dense.index or hc8 section"
+                                                           : " lacks the dense, dense.index, experts, experts.layout or hc8 section"));
         }
+        if (dense_pack && !srcs.experts.empty())
+            return fatal_start_error(o.model + " is a dense model (no expert_count) and has an experts section");
+        const bool has_mtp = !srcs.mtp_dense.empty() && !srcs.mtp_dense_index.empty() && !srcs.mtp_experts.empty();
+        // the pack's block drafter on one card (its taps are read on the card that runs the whole stack), the MTP with
+        // several cards or when --drafter mtp asks for it; --drafter dflash2 also takes the block drafter beside a peer
+        const bool one_card = o.gpus.mode == basalt::program::GpuMode::One;
+        const bool block = !srcs.dflash2.empty() && o.gpus.mode != basalt::program::GpuMode::Split &&
+                           (o.drafter == "dflash2" || ((o.drafter.empty() || o.drafter == "auto") && (one_card || !has_mtp)));
+        if (o.drafter == "dflash2" && !block)
+            return fatal_start_error(o.model + (srcs.dflash2.empty() ? " has no dflash2 section" : ": --drafter dflash2 runs without a layer split"));
+        if (o.drafter == "mtp" && !has_mtp) return fatal_start_error(o.model + " has no MTP drafter");
+        o.dflash2 = block;
+        if (!block && has_mtp) o.mtp = o.model;
         // the expert profile: the one --expert-profile names, else the engine's for this model when it has one
         uint64_t prof_bytes = 0;
         if (dense_pack) {
@@ -263,9 +269,14 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
         try {
             basalt::GgufFile model_gguf(o.native_shards.front());
             g0 = basalt::models::qwen4exp::geometry_from_gguf(model_gguf);
-            basalt::core::set_active_geometry(g0);
+            basalt::core::set_active_geometry(g0);   // the PLE and GDN kernels read it (layout.cpp); the prompt peer too
         } catch (const std::exception& e) {
             return fatal_start_error(std::string("reading geometry: ") + e.what());
+        }
+        if (g0.dense()) {   // no experts: an empty layout, and none of the checks and the report below
+            basalt::kernels::cpu::expert_layout_none(g0.n_layers);
+            basalt::log::info("basalt generate", "dense model: %lld layers, feed-forward width %lld, no experts", (long long) g0.n_layers,
+                              (long long) g0.n_ff);
         }
         std::vector<uint8_t> text;
         bool layout_ok = g0.dense() || (basalt::core::read_range(srcs.experts_layout, text, err) &&

@@ -45,8 +45,6 @@ int dispatch(Context& context) {
     auto& dflash2 = *context.dflash2;
     auto& df_on = *context.df_on;
     auto& mtp_kv = *context.mtp_kv;
-    auto& dflash2 = *context.dflash2;
-    auto& dflash2_on = *context.dflash2_on;
     auto& n_vocab = *context.n_vocab;
     auto& grammar_vocab = *context.grammar_vocab;
     auto& native_head = *context.native_head;
@@ -191,8 +189,6 @@ int dispatch(Context& context) {
             .dflash2 = dflash2,
             .df_on = df_on,
             .mtp_kv = mtp_kv,
-            .dflash2 = dflash2,
-            .dflash2_on = dflash2_on,
             .window_arena_planned = window_arena_planned,
             .n_vocab = n_vocab,
             .grammar_vocab = grammar_vocab,

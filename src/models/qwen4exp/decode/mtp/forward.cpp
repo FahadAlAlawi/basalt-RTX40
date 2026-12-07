@@ -246,7 +246,7 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
                 fa[t].inject_out = inj2_ + t * HC; fa[t].mixed = mixed_ + t * N;
             }
             if (par_ && dec_draft_hcf()) {   // the read with its write folded in, and the router when it is native
-                HcFusedArgs h = hcf_args(fa, T, xn_);
+                HcFusedArgs h = hcf_args(fa.data(), T, xn_, (int) g_->n_embd);
                 if ((mtp_n_expert_ == 512 || mtp_n_expert_ == 256) && (K == 10 || K == 8)) {
                     h.w_router = bf16("mlp.gate.weight"); h.logits = logits_; h.ids = ids_; h.weights = w_;
                     routed = true;

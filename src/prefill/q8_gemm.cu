@@ -86,6 +86,8 @@ __device__ __forceinline__ void mma_s8(int& c0, int& c1, int& c2, int& c3, unsig
 }
 __device__ __forceinline__ int sw(int row, int byte) { return row * BK + (byte ^ ((row & 7) << 4)); }
 
+#if BASALT_CUDA_CC >= 90
+
 [[maybe_unused]] __device__ __forceinline__ void mb_init(unsigned long long* b, unsigned n) {
     asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;" ::"r"(su(b)), "r"(n) : "memory");
 }
@@ -640,6 +642,7 @@ void gemm_segmented(const Segment* seg, int nseg, int64_t w_cols, const void* ac
         basalt::log::error("basalt", "prefill q8: %d segments of %lld columns", nseg, (long long) w_cols);
         std::exit(1);
     }
+#if BASALT_CUDA_CC >= 90
     if (!tma_device()) {   // below compute capability 9.0: the same tiles, loaded with cp.async
         ArgsAda p{};
         int tiles = 0;

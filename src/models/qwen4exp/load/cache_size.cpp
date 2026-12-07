@@ -120,6 +120,7 @@ int cache_size(Context& context) {
                                      ? (int64_t) mtp.bind_bytes(draft_head.row_bytes(), draft_head.type(), n_vocab) : 0;
         // a server allocates its verify windows after the cache is sized: they come out of the reserve too, so the
         // free VRAM after loading is the reserve itself
+        constexpr int64_t kWindowMib = 96;   // the verify windows, with margin (layer_plan's)
         int64_t late_b = o.serve ? (kWindowMib << 20) : 0;
         // the pool's batch windows hold more rows than a solo window: their device buffers (per-layer rows of the recurrent
         // layers, the router and expert tables) grow with the rows, and are allocated after the cache like the solo ones

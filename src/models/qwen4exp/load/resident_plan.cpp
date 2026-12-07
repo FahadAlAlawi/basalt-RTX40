@@ -170,9 +170,15 @@ int resident_plan(Context& context) {
                                          " fits fewer than two checkpoints of this model (" +
                                          std::to_string((bytes + (1u << 20) - 1) >> 20) +
                                          " MiB each): raise it, or turn checkpoints off with --prompt-cache 0");
-            // each session's part, and the one a save fills before the least recently used leaves
-            for (size_t i = 0; ok && i < parts.size(); ++i)
-                ok = basalt::core::CheckpointBytes::allocator_type::reserve(parts[i], cb.keep, &basalt::core::kCheckpointPin);
+            const size_t keep = pool + 1;   // and the one a save fills before the least recently used leaves
+            auto reserve = [&](const basalt::core::SessionState& u) {
+                basalt::core::ConversationStateSizes z;
+                std::string ze;
+                return !basalt::core::conversation_session_sizes(g, u, z, ze) ||
+                       basalt::core::CheckpointBytes::allocator_type::reserve(z.gdn, keep, &basalt::core::kCheckpointPin);
+            };
+            ok = reserve(ss);
+            for (size_t i = 0; ok && i < stages.size(); ++i) ok = reserve(stages[i]->ss);
         }
         if (!ok) return fatal_start_error("out of host memory for the prompt path's and the checkpoints' buffers");
     }

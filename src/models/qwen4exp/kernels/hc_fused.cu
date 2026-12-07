@@ -1249,6 +1249,12 @@ __device__ __noinline__ void hc_top10_item(const float* logits, int32_t* ids, fl
     hc_top10<DBG>(logits, ids, weights, lane, cand, dbg, b, tg, tag);
 }
 
+// Shared memory bytes an up item of nc columns uses (the slice's area, then UpSmem without the scales).
+template <int T>
+__device__ __forceinline__ int up_smem_bytes(int nc) {
+    return 128 + 4 * UPCM_SL * SU8 * 2 + up_w8_bytes(nc) + (T * LOS + 3 * T * HC * nc) * 4;
+}
+
 // ---------------------------------------------------------------- the kernel
 // The read is a queue of work items in dependency order: the down items, the up slices, the router rows, the top-10.
 // A CTA claims one item at a time (in claim order) and waits only on items before its own, all of them claimed by

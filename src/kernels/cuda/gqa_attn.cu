@@ -1691,6 +1691,7 @@ void gqa_window_attn(const float* q, const uint16_t* k_cache, const uint16_t* v_
     r.cap = cap;
     r.causal = causal ? 1 : 0;
     r.block = block ? 1 : 0;
+    const int64_t min_pos = 0;   // the causal refactor: the visible floor is the window's, not a segment's
     const int64_t lo = std::max<int64_t>(min_pos, pos0 - window + 1);
     r.base = (int) (lo / CHUNK);
     const int used = (int) ((hi + CHUNK - 1) / CHUNK) - r.base;

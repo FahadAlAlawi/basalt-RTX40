@@ -73,8 +73,7 @@ static int64_t peer_tokens(int64_t chunk, int dev) {
     return std::min<int64_t>({chunk, no_fp4 ? kPeerNoFp4Rows : kPeerSlowRows, stream_all_min() - 1});
 }
 
-uint64_t Prefill::peer_bytes(int64_t chunk) {
-    sync_geometry(core::active_geometry());
+uint64_t Prefill::peer_bytes(int64_t chunk, int peer_dev) {
     if (!mmq_plan().any) return 0;
     const int64_t Tp = peer_tokens(chunk, peer_dev);
     return PeerShare::peer_bytes(share_dims(Tp, Tp, mmq_plan()));

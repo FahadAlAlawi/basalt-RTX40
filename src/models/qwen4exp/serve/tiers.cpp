@@ -717,7 +717,7 @@ bool QfnEngine::xq_advance(bool wait) {
                                            : srcp->blob(x.layer, x.in);
                     if (b == nullptr || cudaMemcpyAsync(xcache.device_slot(x.slot), b, (size_t) lay2.blob_bytes(x.layer),
                                                         cudaMemcpyHostToDevice, adapt_stream) != cudaSuccess) {
-                        xq_copy_ok[idx] = 0;
+                        xq_copy_ok[ord[k]] = 0;
                         basalt::log::warn("basalt serve", "adaptive swap copy failed (layer %d, slot %d): %s",
                                      (int) x.layer, (int) x.slot, cudaGetErrorString(cudaGetLastError()));
                     }
