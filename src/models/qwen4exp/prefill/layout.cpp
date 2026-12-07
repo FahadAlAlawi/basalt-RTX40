@@ -6,6 +6,7 @@
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
+#include "basalt/models/qwen4exp/kernels/loop_adapter.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/models/qwen4exp/geometry.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
@@ -338,6 +339,19 @@ bool Prefill::carve(size_t T, void* alloc) {
     m.grs = o.take<float>(T * HC, ok);   // the row scales: written by the hc read, read by the next mix
     m.mixed = o.take<float>(T * N, ok); m.mixed_bf = o.take<uint16_t>(T * N, ok);
     m.mixed_h = o.take<uint16_t>(T * N, ok); m.bo = o.take<uint16_t>(T * N, ok);
+    if (basalt::kernels::loop_adapter().loaded()) {
+        // Looped-Qwen4 scratch: the anchor/m0/mprev/delta rows are T x D floats, the entry pass's BF16 matrix is
+        // T x 2D (the mixer's T x D fits it), the bottleneck T x rank, and the two row-scale banks T x HC each.
+        const size_t rk = (size_t) basalt::kernels::loop_adapter().rank();
+        m.loop_anchor = o.take<float>(T * D, ok);
+        m.loop_mprev = o.take<float>(T * D, ok);
+        m.loop_m0 = o.take<float>(T * D, ok);
+        m.loop_delta = o.take<float>(T * D, ok);
+        m.loop_rms = o.take<float>(2 * T * HC, ok);
+        m.loop_cat16 = o.take<uint16_t>(T * 2 * D, ok);
+        m.loop_mid = o.take<float>(T * rk, ok);
+        m.loop_mid16 = o.take<uint16_t>(T * rk, ok);
+    }
     m.steps_dev = o.take<int32_t>(T * basalt::kernels::kStepCount, ok);
     // the int8 image of a product's activations (prefill/i8_gemm.hpp), as wide as the widest product input
     m.act_i8 = o.take<uint8_t>(i8::plane_bytes((int64_t) T, D), ok);
@@ -513,6 +527,11 @@ uint64_t Prefill::bytes_needed(const core::ModelGeometry& g, const core::Session
     // activations (the other hyper-connection rows live in the region).
     f(T * D);
     f(T * HC); f(T * HC); f(T * N); o.take<uint16_t>(T * N, ok); o.take<uint16_t>(T * N, ok); o.take<uint16_t>(T * N, ok);
+    if (basalt::kernels::loop_adapter().loaded()) {
+        const size_t rk = (size_t) basalt::kernels::loop_adapter().rank();
+        f(T * D); f(T * D); f(T * D); f(T * D); f(2 * T * HC);
+        o.take<uint16_t>(T * 2 * D, ok); f(T * rk); o.take<uint16_t>(T * rk, ok);
+    }
     o.take<int32_t>(T * basalt::kernels::kStepCount, ok);
     o.take<uint8_t>(i8::plane_bytes((int64_t) T, D), ok);
     if (g.native_dense) f(native_floats());
