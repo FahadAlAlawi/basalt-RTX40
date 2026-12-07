@@ -6,11 +6,16 @@
 **Basalt-RTX40** is an independent NVIDIA Ada Lovelace (`sm_89`) adaptation of [Basalt](https://github.com/jesdga95/basalt), bringing high-performance local LLM inference to GeForce RTX 40-Series desktop and laptop GPUs.
 Run advanced AI models directly on your own hardware with optimized GPU execution, speculative decoding, efficient memory management, and OpenAI-compatible and Anthropic-compatible APIs.
 
+<p align="center">
+  <img src="docs/img/Qwen4_max-running1.png" alt="Qwen4 running a single AI agent" width="800" />
+  <br />
+  <sub><strong>Single-Agent Execution</strong> - Qwen4 running an individual AI agent. (Default = --max-running 1)</sub>
+</p>
 
 <p align="center">
   <img src="docs/img/Qwen4.gif" alt="Qwen4 running four AI agents in parallel" width="800" />
   <br />
-  <sub><strong>Parallel Multi-Agent Execution</strong> - Qwen4 running four AI agents simultaneously.</sub>
+  <sub><strong>Parallel Multi-Agent Execution</strong> - Qwen4 running four AI agents simultaneously. (--max-running 4)</sub>
 </p>
 
 <p align="center">
@@ -18,7 +23,6 @@ Run advanced AI models directly on your own hardware with optimized GPU executio
   <br />
   <sub><strong>Basalt-RTX40 Web Interface</strong> - on NVIDIA RTX 40-Series GPUs.</sub>
 </p>
-
 
 ## Why Basalt-RTX40?
 The original Basalt project targets NVIDIA Blackwell GPUs. This fork brings its inference engine and optimizations to NVIDIA Ada Lovelace, extending Basalt to the entire RTX 40-Series lineup.
