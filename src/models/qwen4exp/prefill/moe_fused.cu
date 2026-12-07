@@ -395,14 +395,8 @@ const DevInfo& dev_info() {
 bool built() { return true; }
 bool available() { return dev_info().cc >= 80; }
 // The fused prompt kernels run wherever they are available.
-bool enabled() {
-    const auto& g = basalt::core::active_geometry();
-    return available() && g.n_embd == 2560 && g.n_ff == 640;
-}
-bool requested() {
-    const auto& g = basalt::core::active_geometry();
-    return available() && g.n_embd == 2560 && g.n_ff == 640;
-}
+bool enabled() { return available(); }
+bool requested() { return available(); }
 
 size_t act_bytes(int64_t rows, int64_t cols) { return (size_t) rows * (size_t) (cols / 64) * AB; }
 size_t group_bytes(int64_t n, int n_expert) {   // + 64: moe_fused_iq.cu's v2 item counters, past the tiles

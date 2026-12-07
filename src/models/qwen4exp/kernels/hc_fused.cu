@@ -1320,10 +1320,7 @@ __global__ void __launch_bounds__(THREADS, 1) hc_fused_kernel(const __grid_const
     if (!L.chain) pdl_wait();
     if (L.early == 2) pdl_launch_dependents();
     stamp<DBG>(dbg, b, 1, tid);
-#if __CUDA_ARCH__ >= 900
     unsigned up_ph = 0, rt_ph = 0, dn_ph = 0, lo_ph = 0;
-#endif
-    unsigned dn_ph = 0, lo_ph = 0;
     while (item < it.end) {
         if (item < it.up) {
             const int d = item;

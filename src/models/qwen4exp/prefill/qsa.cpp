@@ -255,7 +255,7 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
         }
     if (st.kv_rot || st.kv_hybrid) basalt::kernels::fwht256_inplace_cuda(m.attn, T * NH, m.cs);
     gate_attn(m.attn, m.Qf, m.attn_h, T, m.cs);
-    if (!native_proj(m.gemm, wo, m.attn_h, m.bo, T, v.name("attn_output.weight"), err)) return false;
+    if (!dense_proj(m.gemm, g.native_dense, v, m.attn_h, T, {{"attn_output.weight", wo, m.bo}}, err)) return false;
     ++qsa_index;
     return true;
 }

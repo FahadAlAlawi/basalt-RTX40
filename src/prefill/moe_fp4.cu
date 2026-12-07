@@ -2144,7 +2144,8 @@ void plan(const int32_t* bounds, int n, int32_t* tile_off, void* stream) {
     plan_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(bounds, n, tile_off);
     ck(cudaGetLastError(), "plan");
 }
-void plan_blocks(const int32_t* bounds, int n, int32_t* tile_off, int32_t* blk_off, void* stream) {
+void plan_blocks(const int32_t* bounds, int n, int32_t* tile_off, int32_t* blk_off, void* stream, int32_t* /*blk_gate*/) {
+    // The Ada variant plans the row tiles only: the TMA gate/up blocks (blk_gate) are Blackwell kernels' inputs.
     if (n <= 0 || n > 1024) {
         basalt::log::error("basalt", "prefill fp4: plan_blocks supports 1..1024 experts (got %d)", n);
         std::exit(1);
@@ -2323,7 +2324,7 @@ static void no_fp4(const char* what) {
     std::exit(1);
 }
 void plan(const int32_t*, int, int32_t*, void*) { no_fp4("plan"); }
-void plan_blocks(const int32_t*, int, int32_t*, int32_t*, void*) { no_fp4("plan_blocks"); }
+void plan_blocks(const int32_t*, int, int32_t*, int32_t*, void*, int32_t*) { no_fp4("plan_blocks"); }
 void rebase(const int32_t*, int, int32_t*, void*) { no_fp4("rebase"); }
 void quantize(const float*, const int32_t*, const int32_t*, const int32_t*, int, void*, float*, int64_t, int64_t, int64_t, void*, bool) { no_fp4("quantize"); }
 void quantize_f16(const uint16_t*, const int32_t*, const int32_t*, int, void*, float*, int64_t, int64_t, int64_t, void*) { no_fp4("quantize_f16"); }
