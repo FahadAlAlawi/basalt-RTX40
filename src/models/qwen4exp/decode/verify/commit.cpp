@@ -127,8 +127,9 @@ bool Verifier::capture_commit(std::string& err) {
     bool ok = true;
     try {
         if (prof_on_) gpu_stamp(prof_, (int) (n_steps_ * kProfPer + 3), cm_);
-        copy_i32_from_mapped(commit_, m_commit_, 2 + MT, cm_);
-        gdn_commit_begin(commit_ctl_, m_commit_ + 2 + MT, m_pend_, cm_);
+        const int64_t nG = g.n_gdn_layers();
+        copy_i32_from_mapped(commit_, m_commit_, 2 + MT + nG, cm_);
+        gdn_commit_begin(commit_ctl_, m_commit_ + 2 + MT + nG, m_pend_, cm_);
         const auto& la = basalt::kernels::loop_adapter();
         int64_t qsa_index = 0;
         if (!la.loaded()) {
@@ -138,6 +139,8 @@ bool Verifier::capture_commit(std::string& err) {
             const GdnCommitLayers ga = commit_gdn_args();
             QsaCommitLayers qa;
             qa.pos = commit_ + 2; qa.epsilon = EPS; qa.n_tok = (int) MT;
+            // the kept rows rotate as the window's appends did (pos_ holds them until the next window, after this graph)
+            qa.rope_pos = pos_ + MT * g.n_head; qa.rope_stride = (int) g.n_head_kv;
             const int64_t step_lo = la.loaded() ? 0 : lb_;
             const int64_t step_hi = la.loaded() ? n_steps_ : le_;
             for (int64_t step = step_lo; step < step_hi && ok; ++step) {
