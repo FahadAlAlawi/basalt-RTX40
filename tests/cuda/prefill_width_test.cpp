@@ -6,12 +6,14 @@
 // window (512 rows), then runs the same token rows again in narrower batches (37, 64, 300, 511 rows, row r placed at
 // (r + 7) % w as in the issue's measurement), and compares every FP32 value bit for bit.  It also runs the rows inside a
 // wider batch (700 rows, rows 0..511 unchanged) because a prompt chunk can be wider than one window, and in one wider
-// than every width the plan probes (16241 rows, a long prompt's chunk), which a fixed K split may have to run in slices.
+// than every width the plan probes (16241 rows, a long prompt's chunk): there the shape's one pinned algorithm must
+// still validate, or the launch falls back to cuBLAS and its bits can differ.
 //
 // Geometries are the model's dense prompt products (gemm.hpp's callers): ssm_out / attn_output 2560 x 6144,
 // attn_k / attn_v 512 x 2560, attn_gate 6144 x 2560 and the shared expert's gate/up 640 x 2560, and the 2048-wide
 // model's narrow products (4 and 256 outputs over its four 2048-wide streams, 32 and 128 over one), on random FP16 and
-// BF16 weights and activations.  A narrow product has no fast split-K 1 kernel, so it pins a fixed K split.  Exit 77 without a CUDA device.
+// BF16 weights and activations.  A narrow product runs the thin kernel, whose sum order depends on nothing but K, so
+// its bits hold at every width.  Exit 77 without a CUDA device.
 #include "basalt/models/qwen4exp/prefill/gemm.hpp"
 
 #include <cuda_fp16.h>
