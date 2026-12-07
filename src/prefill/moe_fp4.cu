@@ -2144,6 +2144,8 @@ void plan(const int32_t* bounds, int n, int32_t* tile_off, void* stream) {
     plan_kernel<<<1, 1, 0, (cudaStream_t) stream>>>(bounds, n, tile_off);
     ck(cudaGetLastError(), "plan");
 }
+bool tma_fits(int /*n_embd*/, int /*ff*/) { return false; }   // the Ada branch has no TMA kernels: every caller takes the plain path
+
 void plan_blocks(const int32_t* bounds, int n, int32_t* tile_off, int32_t* blk_off, void* stream, int32_t* /*blk_gate*/) {
     // The Ada variant plans the row tiles only: the TMA gate/up blocks (blk_gate) are Blackwell kernels' inputs.
     if (n <= 0 || n > 1024) {
