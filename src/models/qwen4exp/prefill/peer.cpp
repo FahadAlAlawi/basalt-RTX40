@@ -80,7 +80,7 @@ uint64_t Prefill::peer_bytes(int64_t chunk, int peer_dev) {
 }
 
 bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
-    sync_geometry(core::active_geometry());
+    sync_dims(core::active_geometry());
     Impl& m = *impl_;
     if (peer == nullptr || !peer->valid()) { m.pp.reset(); return true; }
     // The peer takes the rows of the routed-only chunks (below stream_all_min()) up to kPeerSlowRows tokens

@@ -66,6 +66,12 @@ bool dense_proj(Gemm& gm, bool native, const core::LayerView& v, const uint16_t*
     }
     return true;
 }
+bool native_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, int64_t T, const std::string& name,
+                 std::string& err, int64_t ldy) {
+    if (!w->native_data) { err = "prefill: " + name + " has no native GGUF blocks (the model pack must carry them)"; return false; }
+    gm.native(X, w->native_type, w->native_data, Y, T, w->ne1, w->ne0, ldy);
+    return true;
+}
 bool bf16_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, int64_t T, const std::string& name,
                std::string& err, int64_t ldy) {
     if (w->i8 != nullptr) {

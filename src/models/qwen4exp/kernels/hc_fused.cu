@@ -1321,7 +1321,7 @@ __global__ void __launch_bounds__(THREADS, 1) hc_fused_kernel(const __grid_const
     if (L.early == 2) pdl_launch_dependents();
     stamp<DBG>(dbg, b, 1, tid);
 #if __CUDA_ARCH__ >= 900
-    unsigned up_ph = 0, rt_ph = 0;
+    unsigned up_ph = 0, rt_ph = 0, dn_ph = 0, lo_ph = 0;
 #endif
     unsigned dn_ph = 0, lo_ph = 0;
     while (item < it.end) {
@@ -1348,6 +1348,7 @@ __global__ void __launch_bounds__(THREADS, 1) hc_fused_kernel(const __grid_const
             const UpSlice sl = up_slice(item - it.up, it.nu);
             if constexpr (DBG) if (tid == 0) dbg[b * 16 + 15] = 2;
             uint16_t* const sc8 = up_smem(smem, sl.nc, T).sc;
+            float* const s_udw = reinterpret_cast<float*>(reinterpret_cast<char*>(sc8) + UPSC_B);   // the slots' row scales
 #if __CUDA_ARCH__ >= 900
             if (tid == 0) hc_up_tma(sl, smem, sc8, &tms[4], &bars[0]);   // ahead of R'
 #else
