@@ -509,19 +509,31 @@ void Gemm::product(int type, const uint16_t* X, const uint16_t* W, float* Y, int
             if (bc.first != nullptr &&
                 cublasLtMatmulAlgoCheck((cublasLtHandle_t) lt_, p.op, p.a, bc.first, bc.second, bc.second, &p.algo, &chk) ==
                     CUBLAS_STATUS_SUCCESS) {
-                ck(cublasLtMatmul((cublasLtHandle_t) lt_, p.op, &alpha, W, p.a, X, bc.first, &beta, Y, bc.second, Y, bc.second,
-                                  &p.algo, workspace_, ws_bytes_, (cudaStream_t) stream_),
-                   "cublasLtMatmul");
-                return;
+                const cublasStatus_t st = cublasLtMatmul((cublasLtHandle_t) lt_, p.op, &alpha, W, p.a, X, bc.first, &beta, Y,
+                                                          bc.second, Y, bc.second, &p.algo, workspace_, ws_bytes_,
+                                                          (cudaStream_t) stream_);
+                if (st == CUBLAS_STATUS_SUCCESS) return;
+                // a pinned algorithm the driver refuses for this launch is not fatal: the generic product below has the
+                // same contract (it is only slower), so the prompt completes and the log names the case.
+                basalt::log::warn("basalt", "prefill gemm: cublasLtMatmul: cuBLAS status %d at T=%lld N=%lld K=%lld "
+                                  "ldy=%lld ws=%zu need=%zu; the generic product runs it",
+                                  (int) st, (long long) T, (long long) N, (long long) K, (long long) ldy,
+                                  (size_t) ws_bytes_, (size_t) p.need_ws);
             }
             warn_width_fallback(p, T, N, K);
         }
     }
     // Column-major view: Y^T[N, T] = W[N, K] (stored K x N col-major, transposed) . X^T[K, T].
-    ck(cublasGemmEx((cublasHandle_t) handle_, CUBLAS_OP_T, CUBLAS_OP_N, (int) N, (int) T, (int) K, &alpha, W,
+    const cublasStatus_t st = cublasGemmEx((cublasHandle_t) handle_, CUBLAS_OP_T, CUBLAS_OP_N, (int) N, (int) T, (int) K, &alpha, W,
                     (cudaDataType_t) type, (int) K, X, (cudaDataType_t) type, (int) K, &beta, Y, CUDA_R_32F, (int) ldy,
-                    CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT),
-       what);
+                    CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+    if (st != CUBLAS_STATUS_SUCCESS) {
+        basalt::log::error("basalt", "prefill gemm: %s: cuBLAS status %d at T=%lld N=%lld K=%lld ldy=%lld type=%d "
+                           "X=%p(%%%d) W=%p(%%%d) Y=%p(%%%d) beta=%g", what, (int) st, (long long) T, (long long) N,
+                           (long long) K, (long long) ldy, type, (const void*) X, (int) ((uintptr_t) X % 16),
+                           (const void*) W, (int) ((uintptr_t) W % 16), (void*) Y, (int) ((uintptr_t) Y % 16), beta);
+        std::exit(1);
+    }
 }
 
 void Gemm::i8_multi(const uint16_t* X, int x_type, int64_t T, int64_t K, const I8Out* outs, int n, prefill::i8::Epilogue epi) {
