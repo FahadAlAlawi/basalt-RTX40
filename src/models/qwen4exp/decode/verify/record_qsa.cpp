@@ -187,7 +187,11 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
         }
         cudaStreamWaitEvent(cs, v_.qev_[4], 0);
         for (int i = 7; i <= 9; ++i) stamp(cur_step, i);
-        qsa_dec_q_post(q_post_args(), n, s, rope_scaling(), cs);
+        // the indexer query was already normed and rotated by the part-2 call above, in place: this one takes the
+        // query heads only (part 0 covers both, which rotated the indexer rows a second time)
+        QsaDecQPost qp = q_post_args();
+        qp.part = 1;
+        qsa_dec_q_post(qp, n, s, rope_scaling(), cs);
         if (qhalf) {   // the gate rows on the indexer key's branch, its appends done; the merge waits for them
             cudaEventRecord(v_.qev_[0], cs);
             cudaStreamWaitEvent(v_.qs_[0], v_.qev_[0], 0);
