@@ -17,3 +17,8 @@ __pycache__/
 
 # release archives built locally (CI packs them on a release)
 dist/
+
+# converter GPU NVFP4-rounding DLL, built locally by scripts/build_fp4q_dll.bat
+tools/convert/fp4q_cuda.dll
+tools/convert/fp4q_cuda.lib
+tools/convert/fp4q_cuda.exp
