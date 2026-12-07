@@ -1191,7 +1191,7 @@ static void gating_launch(const In* x, const uint16_t* w_ab, const float* dt, co
 }
 
 void gdn_gating_proj(const float* x, const uint16_t* w_ab, const float* dt, const float* ssm_a, float* gate, float* beta,
-                     int64_t T, int64_t HV, int64_t K, void* stream) {#if BASALT_CUDA_CC >= 90
+                     int64_t T, int64_t HV, int64_t K, void* stream) {
     if (T <= 0) return;
     if ((HV != 48 && HV != 32) || K % (32 * GP_AHEAD * GP_S) != 0) {
         basalt::log::error("basalt", "gdn_gating_proj: HV %lld K %lld", (long long) HV, (long long) K);
@@ -1199,9 +1199,10 @@ void gdn_gating_proj(const float* x, const uint16_t* w_ab, const float* dt, cons
     }
     if (HV == 32) gating_launch<float, 32>(x, w_ab, dt, ssm_a, gate, beta, T, K, stream);
     else gating_launch<float, 48>(x, w_ab, dt, ssm_a, gate, beta, T, K, stream);
-    check("gdn_gating_proj");}
+    check("gdn_gating_proj");
+}
 void gdn_gating_proj(const uint16_t* x, const uint16_t* w_ab, const float* dt, const float* ssm_a, float* gate, float* beta,
-                     int64_t T, int64_t HV, int64_t K, void* stream) {#if BASALT_CUDA_CC >= 90
+                     int64_t T, int64_t HV, int64_t K, void* stream) {
     if (T <= 0) return;
     if ((HV != 48 && HV != 32) || K % (32 * GP_AHEAD * GP_S) != 0) {
         basalt::log::error("basalt", "gdn_gating_proj: HV %lld K %lld", (long long) HV, (long long) K);
@@ -1210,7 +1211,8 @@ void gdn_gating_proj(const uint16_t* x, const uint16_t* w_ab, const float* dt, c
     const auto* xb = reinterpret_cast<const __nv_bfloat16*>(x);
     if (HV == 32) gating_launch<__nv_bfloat16, 32>(xb, w_ab, dt, ssm_a, gate, beta, T, K, stream);
     else gating_launch<__nv_bfloat16, 48>(xb, w_ab, dt, ssm_a, gate, beta, T, K, stream);
-    check("gdn_gating_proj");}
+    check("gdn_gating_proj");
+}
 
 namespace {
 // Each pair's inverse frequency and the magnitude correction, once on the host in double.  Unscaled: theta^(-2i/rot).
