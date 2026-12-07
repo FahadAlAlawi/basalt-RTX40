@@ -23,6 +23,9 @@ int model(Context& context) {
                 basalt::GgufFile model_gguf(o.native_shards.front());   // the metadata shard
                 g = geometry_from_gguf(model_gguf);
                 K = g.n_expert_used;
+                basalt::models::qwen4exp::select_shape(g);   // the pack's widths pick the compiled shape
+                g.hc_bf16 = o.hc_bf16;       // the hyper-connection form the pack holds (from its dense_i8/hc8 tables)
+                g.native_dense = o.native_dense;   // the dense projections' form (native GGUF blocks or int8 copies)
                 basalt::core::set_active_geometry(g);
                 keys = basalt::model::rope_keys(model_gguf, "qwen4exp");
             } catch (const std::exception& e) {

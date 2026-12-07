@@ -14,6 +14,7 @@
 #include "basalt/platform/file.hpp"
 #include "../meta.hpp"
 #include "context.hpp"
+#include <cstdlib>
 #include "basalt/models/qwen4exp/decode/native_dense.hpp"
 #include "dense_i8.hpp"
 #include "../../../program/generate/run.hpp"
@@ -45,6 +46,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
                 const basalt::GgufFile pack_meta(o.native_shards.front());
                 if (const std::string refused = geometry_from_meta(pack_meta, gm); !refused.empty())
                     return fatal_start_error(o.model + ": " + refused);
+                select_shape(gm);   // the pack's widths pick the compiled shape (kFlash/kMoe/kA3b) every kernel switches on
             } catch (const std::exception& e) {
                 return fatal_start_error(o.model + ": " + e.what());
             }
@@ -114,12 +116,26 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
                 for (const auto& kv : t->members) i8_names.insert(kv.first);
         // the prompt path's readers follow the forms the pack holds: int8 rows (dense_i8) or native GGUF blocks for the
         // dense projections; FP8 rows (hc_fp8), int8 rows or BF16 matrices for the hyper-connections
+        if (const char* dbg = std::getenv("BASALT_DEBUG_I8")) {   // TEMP: which int8 copies the pack lists
+            if (dbg[0] == '1') {
+                std::string joined;
+                for (const std::string& n : i8_names) joined += (joined.empty() ? "" : ", ") + n;
+                basalt::log::info("basalt generate", "dense_i8 lists %zu: %s", i8_names.size(), joined.c_str());
+            }
+        }
         const auto holds = [&](const char* tail) {
             for (const std::string& n : i8_names)
                 if (n.ends_with(tail)) return true;
             return false;
         };
-        o.native_dense = !holds("attn_output.weight") && !holds("ssm_out.weight");
+        // The prompt path picks one form for every dense projection: the int8 copies when the pack holds them for every
+        // projection the gdn and qsa layers read, native GGUF blocks otherwise (a pack with only some copies - the UD and
+        // Swift packs hold attn_output/ssm_out but not attn_qkv - would otherwise demand a copy that is not there).
+        bool all_dense_i8 = true;
+        for (const char* t : {"attn_qkv.weight", "attn_gate.weight", "attn_q.weight", "attn_k.weight", "attn_v.weight",
+                              "attn_output.weight", "ssm_out.weight"})
+            all_dense_i8 = all_dense_i8 && holds(t);
+        o.native_dense = !all_dense_i8;
         o.hc_bf16 = !hc_fp8 && !holds("hc_attn_down.weight");
         basalt::core::NativeDense::set_served_elsewhere(std::move(i8_names));
     }
@@ -276,6 +292,8 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
         try {
             basalt::GgufFile model_gguf(o.native_shards.front());
             g0 = basalt::models::qwen4exp::geometry_from_gguf(model_gguf);
+            g0.hc_bf16 = o.hc_bf16;             // the hyper-connection form the pack holds
+            g0.native_dense = o.native_dense;   // the dense projections' form
             basalt::core::set_active_geometry(g0);   // the PLE and GDN kernels read it (layout.cpp); the prompt peer too
         } catch (const std::exception& e) {
             return fatal_start_error(std::string("reading geometry: ") + e.what());
