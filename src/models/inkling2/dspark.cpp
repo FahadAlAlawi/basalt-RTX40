@@ -56,8 +56,6 @@ uint64_t q8_bytes(uint64_t rows, uint64_t n_in) { return rows * (n_in / 32) * 34
 
 int64_t ring_cells(const DsparkGeometry& d) { return (int64_t) d.window + kRingExtra; }
 int64_t full_cells(int64_t context) { return context + kDsBlock; }
-// a full layer's cell, K and V: fp16, or the int8 codes and their scales
-uint64_t full_cell_bytes(bool int8) { return int8 ? 2 * ((uint64_t) kKV + kKvScaleBytes) : 2ull * kKV * 2; }
 int64_t dspark_full_cap(int64_t context, bool bounded_full) {
     return bounded_full ? std::min<int64_t>(context, kDsFullCapZha) + kRingExtra : full_cells(context);
 }
@@ -374,8 +372,24 @@ uint64_t dspark_session_bytes(const Pack& pack, int64_t context, bool bounded_fu
     if (!d.present) return 0;
     const uint64_t E = kE;
     uint64_t n = (kFrRing * E + 3 * kDsRank + E + kDsBlock) * 4 + 4096;
+    // the sliding-window layers' rings, and with ZHA the full ones' (DsparkHook::init's slab holds both)
+    for (int l = 0; l < d.n_layers; ++l) {
+        if (d.swa[(size_t) l]) n += 2ull * (uint64_t) ring_cells(d) * kKV * 2;
+        else if (bounded_full) n += 2ull * (uint64_t) dspark_full_cap(context, true) * kKV * 2;
+    }
+    return n;
+}
+
+uint64_t dspark_pool_bytes(const Pack& pack, int64_t positions, uint64_t gran, bool bounded) {
+    if (pack.dflash2.present) return dflash2_pool_bytes(pack, positions, gran);
+    const DsparkGeometry& d = pack.dspark;
+    if (!d.present || bounded) return 0;   // with ZHA the full layers' rings are the session's own bytes
+    const uint64_t cells = (uint64_t) full_cells(positions);
+    const auto whole = [&](uint64_t b) { return (b + gran - 1) / gran * gran; };
+    const uint64_t layer = 2 * whole(cells * kKV * 2);   // a full layer's K and V, fp16
+    uint64_t n = 0;
     for (int l = 0; l < d.n_layers; ++l)
-        n += 2ull * (uint64_t) (d.swa[(size_t) l] ? ring_cells(d) : dspark_full_cap(context, bounded_full)) * kKV * 2;
+        if (!d.swa[(size_t) l]) n += layer;
     return n;
 }
 
@@ -538,7 +552,6 @@ bool DsparkHook::init(const DsparkWeights* w, const Geometry& g, int64_t context
     kb_ = scr->kb;
     vb_ = scr->vb;
     act_ = scr->act;
-    int8_ = int8;
     cache_.assign((size_t) d.n_layers, Cache{});
     for (int l = 0; l < d.n_layers; ++l) {
         Cache& c = cache_[(size_t) l];
@@ -555,21 +568,10 @@ bool DsparkHook::init(const DsparkWeights* w, const Geometry& g, int64_t context
                 (j ? c.v : c.k) = (uint16_t*) a->data();
                 full_.push_back(std::move(a));
             }
-            auto a = std::make_unique<core::ElasticArray>();
-            if (ok && !a->open((uint64_t) c.cap * cell[j], err, 1)) ok = false;
-            buf[j] = a->data();
-            full_.push_back(std::move(a));
-            full_cell_.push_back(cell[j]);
+            continue;
         }
-        if (q8) {
-            c.q8.k = (int8_t*) buf[0];
-            c.q8.v = (int8_t*) buf[1];
-            c.q8.ks = (uint16_t*) buf[2];
-            c.q8.vs = (uint16_t*) buf[3];
-        } else {
-            c.k = (uint16_t*) buf[0];
-            c.v = (uint16_t*) buf[1];
-        }
+        c.k = (uint16_t*) dev((size_t) c.cap * kKV * 2, ok);
+        c.v = (uint16_t*) dev((size_t) c.cap * kKV * 2, ok);
     }
     count_backed();
     x_ = scr->x;
@@ -1073,7 +1075,7 @@ size_t DsparkHook::cells_bytes(int64_t positions) const {
     if (df2_) return 0;
     size_t n = 0;
     for (const Cache& c : cache_)
-        if (!c.ring) n += (size_t) positions * full_cell_bytes(int8_);
+        if (!c.ring) n += 2 * (size_t) positions * kKV * 2;
     return n;
 }
 
@@ -1084,7 +1086,7 @@ int64_t DsparkHook::backed_cells() const {
 void DsparkHook::count_backed() {
     backed_cells_ = full_cells(context_);
     for (size_t i = 0; i < full_.size(); ++i)
-        backed_cells_ = std::min<int64_t>(backed_cells_, (int64_t) (full_[i]->backed() / full_cell_[i]));
+        backed_cells_ = std::min<int64_t>(backed_cells_, (int64_t) (full_[i]->backed() / (kKV * 2)));
 }
 
 uint64_t DsparkHook::grow_bytes(int64_t target, int64_t positions) const {
@@ -1092,7 +1094,7 @@ uint64_t DsparkHook::grow_bytes(int64_t target, int64_t positions) const {
     positions = target;
     uint64_t n = 0;
     const uint64_t cells = (uint64_t) std::min(full_cells(context_), full_cells(positions));
-    for (size_t i = 0; i < full_.size(); ++i) n += full_[i]->growth(cells * full_cell_[i]);
+    for (size_t i = 0; i < full_.size(); ++i) n += full_[i]->growth(cells * kKV * 2);
     return n;
 }
 
@@ -1102,7 +1104,7 @@ bool DsparkHook::ensure(int64_t target, int64_t positions, std::string& err) {
     if (full_.empty() || full_cells(positions) <= backed_cells_) return true;
     const uint64_t cells = (uint64_t) std::min(full_cells(context_), full_cells(positions));
     for (size_t i = 0; i < full_.size(); ++i)
-        if (!full_[i]->ensure(cells * full_cell_[i], 0, err)) {
+        if (!full_[i]->ensure(cells * kKV * 2, 0, err)) {
             err = "the drafter's caches cannot grow to " + std::to_string(positions) + " positions: " + err;
             return false;
         }
@@ -1134,7 +1136,7 @@ void DsparkHook::trim(int64_t positions) {
         return;
     }
     const uint64_t cells = positions > 0 ? (uint64_t) full_cells(positions) : 0;   // none once the conversation left
-    for (size_t i = 0; i < full_.size(); ++i) full_[i]->trim(cells * full_cell_[i]);
+    for (size_t i = 0; i < full_.size(); ++i) full_[i]->trim(cells * kKV * 2);
     count_backed();
 }
 

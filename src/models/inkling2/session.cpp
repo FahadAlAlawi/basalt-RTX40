@@ -563,7 +563,7 @@ public:
                                 m_.sync_room();
                                 return ok;
                             },
-                            err, m_.held_free(kElasticKeep),
+                            err, m_.held_free(m_.elastic_keep()),
                             [this]() {
                                 if (!m_.wedged() && m_.copies() && !m_.lent() && m_.loaned() == 0 &&
                                     m_.promoted() < m_.spill().spilled) {
@@ -577,7 +577,7 @@ public:
                 return false;
         }
         if (!dspark_.init(m_.dspark(), g_, m_.context(), std::max(call_rows, kPromptChunk), sh_->tap, m_.flags().diag_dump,   // DSPARK HOOK
-                          elastic_.empty() ? 0 : core::kElasticKvBase, err, m_.zha_on()))
+                          kv_floor(), err, m_.zha_on()))
             return false;
         count_backed();
         // without the pool the caches back the whole context at start, held; with it nothing until a conversation comes
@@ -1809,8 +1809,11 @@ private:
         ap.k_cache = use_zha ? x.zha_k_f16_ : c.k;
         ap.v_cache = use_zha ? x.zha_v_f16_ : c.v;
         ap.cap = use_zha ? kDecodeRows : c.cap;
-        ap.fp8 = use_zha ? false : m_.cache_fp8();
+        const bool use_fp8 = m_.cache_fp8() || (m_.cache_nvfp4() && c.ring);
+        const bool use_nvfp4 = m_.cache_nvfp4() && !c.ring;
+        ap.fp8 = use_zha ? false : use_fp8;
         ap.int8 = use_zha ? false : m_.cache_int8();
+        ap.nvfp4 = use_zha ? false : use_nvfp4;
         ap.q = x.q_;
         ap.r = x.r_;
         ap.sink = x.sink_;

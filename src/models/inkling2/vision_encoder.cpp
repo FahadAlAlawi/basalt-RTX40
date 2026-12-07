@@ -3,6 +3,8 @@
 
 #include "basalt/vision/mmproj.hpp"
 
+#include <cuda_runtime.h>
+
 #include <algorithm>
 
 namespace basalt::models::inkling2 {
@@ -13,7 +15,7 @@ int region_cells(const ImagePlan& plan) { return std::min(std::max(plan.cells(),
 }  // namespace
 
 ImageEncoder::ImageEncoder() = default;
-ImageEncoder::~ImageEncoder() = default;
+ImageEncoder::~ImageEncoder() { drop(); }
 
 size_t ImageEncoder::weights_bytes() const { return enc_ ? enc_->weights_bytes() : cpu_bytes_; }
 size_t ImageEncoder::region_bytes() const { return enc_ ? enc_->arena_bytes(kMaxCells) : 0; }
@@ -45,7 +47,7 @@ bool ImageEncoder::stage(const core::FileRange& section, int n_embd, std::string
     ImagePlan plan;
     std::vector<float> rows;
     const bool ok = plan_image(gray.w, gray.h, plan, err) && run(gray, {}, plan, rows, err);
-    region_.drop();
+    drop();
     if (!ok) enc_.reset();
     return ok;
 }

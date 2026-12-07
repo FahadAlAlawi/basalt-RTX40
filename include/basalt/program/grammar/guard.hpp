@@ -106,8 +106,9 @@ private:
     struct State {
         GrammarState st;
         bool thinking = false;
-        bool blocks = false;        // this request's reply is read as blocks
-        bool after_header = false;  // the last token opened a block
+        bool blocks = false;              // this request's reply is read as blocks
+        bool after_header = false;        // the last token opened a block
+        bool header_starts_call = false;  // a grammar of blocks also allows tool calls opening with block_header
         Phase phase = Phase::answer;
     };
 

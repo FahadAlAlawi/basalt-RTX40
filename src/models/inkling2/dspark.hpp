@@ -136,6 +136,9 @@ model::Result dspark_plan(const Pack& pack, core::LoadPlan& reads, int file, int
 /// The device bytes a session's drafter takes for `context` positions with a tap of `tap_rows` rows (0 without a drafter).
 /// When `bounded_full` is true, the full-attention layer uses a bounded ring instead of growing with `context`.
 uint64_t dspark_session_bytes(const Pack& pack, int64_t context, bool bounded_full = false);
+/// The KV pool bytes a session's drafter backs for `positions` positions: the full-attention layers' K and V, whole
+/// granules. With `bounded` (ZHA) those layers keep a fixed ring in the session's scratch instead (dspark_session_bytes).
+uint64_t dspark_pool_bytes(const Pack& pack, int64_t positions, uint64_t gran, bool bounded = false);
 /// The tap of `tap_rows` rows: the target's features of a call's rows, which every session's commit reads (one shared).
 uint64_t dspark_tap_bytes(int tap_rows);
 
@@ -242,9 +245,7 @@ private:
     uint8_t* slab_ptr_ = nullptr;
     size_t slab_rem_ = 0;
     std::vector<Cache> cache_;
-    std::vector<std::unique_ptr<core::ElasticArray>> full_;   ///< the full layers' K and V (int8: codes and scales)
-    std::vector<uint64_t> full_cell_;       ///< the bytes a cell takes in each of full_'s arrays
-    bool int8_ = false;
+    std::vector<std::unique_ptr<core::ElasticArray>> full_;   ///< the full layers' K and V, fp16, elastic
     int64_t backed_cells_ = 0;              ///< cells every full layer's cache backs
     std::vector<int> slot_;                 ///< by visit
     int tap_rows_ = 0;

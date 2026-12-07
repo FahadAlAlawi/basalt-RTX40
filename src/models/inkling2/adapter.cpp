@@ -57,7 +57,7 @@ public:
     program::GpuModes gpu_modes() const override { return {2, 2, 0}; }
 
     // --kv: attention caches as fp16 (default), fp8, scaled int8 or nvfp4; --spec, --draft-log: drafter windows
-    bool parse_flag(const std::string& a, model::FlagArgs& args, program::CommonOptions& o, int&) const override {
+    bool parse_flag(const std::string& a, model::FlagArgs& args, program::CommonOptions& o, int& code) const override {
         if (a == "--kv") {
             o.kv = args.next("--kv");
             return true;

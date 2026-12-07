@@ -3,13 +3,11 @@
 #include "basalt/models/qwen4exp/decode/layout.hpp"
 #include "basalt/kernels/bf16_bits.hpp"
 #include "basalt/kernels/pdl.hpp"
-#include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "smem_opt_in.cuh"
 
 #include <cuda_runtime.h>
 
-#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <cstdio>
@@ -20,17 +18,8 @@
 #include <vector>
 #include "basalt/log.hpp"
 
-#include "basalt/models/qwen4exp/shape.hpp"
-
 namespace basalt::kernels {
-using models::qwen4exp::kFlash;
-using models::qwen4exp::kMoe;
-using models::qwen4exp::kMoeShape;
-using models::qwen4exp::kA3b;
-using models::qwen4exp::kA3bShape;
-using models::qwen4exp::kShapeCount;
-using models::qwen4exp::shape_index;
-static_assert(kShapeCount == 3, "each shape has its own copy of this file's code below and a case in each entry point");
+namespace {
 
 constexpr int N = 2560;         // n_embd
 constexpr int HC = 4;           // streams
@@ -845,27 +834,11 @@ void fused_gr_read_multi(const FusedGrArgs* a, int n_tok, float* xn_scratch, voi
         std::exit(1);
     }
 }
-static void a3b_read(const FusedGrArgs& a, void* stream) {
-    if (hc_fp8_mix_has(a.w_down)) a3b_fp8_read(a, stream);
-    else q4_a3b::fused_gr_read(a, stream);
-}
-static void a3b_read_multi(const FusedGrArgs* a, int n_tok, float* xn_scratch, void* stream, unsigned long long* stamp_buf,
-                           int stamp_i0) {
-    if (n_tok <= 0 || !hc_fp8_mix_has(a[0].w_down)) return q4_a3b::fused_gr_read_multi(a, n_tok, xn_scratch, stream, stamp_buf, stamp_i0);
-    for (int t = 0; t < n_tok; ++t) a3b_fp8_read(a[t], stream);
-}
 
-// the entry points, to the active shape's copy
-void fused_gr_read_multi(const FusedGrArgs* a, int n_tok, float* xn_scratch, void* stream, unsigned long long* stamp_buf, int stamp_i0) {
-    switch (shape_index()) {
-        case kMoeShape: q4_moe::fused_gr_read_multi(a, n_tok, xn_scratch, stream, stamp_buf, stamp_i0); break;
-        case kA3bShape: a3b_read_multi(a, n_tok, xn_scratch, stream, stamp_buf, stamp_i0); break;
-        default: q4_flash::fused_gr_read_multi(a, n_tok, xn_scratch, stream, stamp_buf, stamp_i0);
-    }
-}
 bool fused_gr_supported(int64_t n_embd, int64_t hc, int64_t hc_lr) {
     return hc == HC && ((n_embd == N && hc_lr == LR) || (n_embd % 8 == 0 && hc_lr % 8 == 0));
 }
+
 void fused_gr_read(const FusedGrArgs& a, void* stream) {
     if (!a.R || !a.w_norm || !a.w_down || !a.w_up || !a.lo || !a.rs || !a.mixed ||
         (a.w_inject && !a.inject_out) || (a.apply && (!a.bo_prev || !a.inj_prev || !a.R_out)) ||
@@ -1040,12 +1013,13 @@ bool fused_gr_selftest(bool ok_variant[4], std::string why[4]) {
 }  // namespace
 
 int fused_gr_variant() {
-    switch (shape_index()) {
-        case kMoeShape: return q4_moe::fused_gr_variant();
-        case kA3bShape: return q4_a3b::fused_gr_variant();
-        default: return q4_flash::fused_gr_variant();
-    }
+    int dev = 0;
+    cudaGetDevice(&dev);
+    const int v = dev >= 0 && dev < 64 ? g_variant[dev].load() : 0;
+    if (v > 0) return v;
+    return kHcPlain;   // not checked on this card
 }
+
 void fused_gr_check() {
     if (basalt::core::active_geometry().n_embd != N) return;
     int dev = 0;
@@ -1073,5 +1047,6 @@ void fused_gr_check() {
     basalt::log::info("basalt hc", "CUDA%d: the hyper-connection read runs as %s%s", dev, what[use],
                  use >= kHcSplit ? "; checked bit for bit against the plain read on this card" : "");
 }
+
 
 }  // namespace basalt::kernels

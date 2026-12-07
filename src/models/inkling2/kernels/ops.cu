@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <stdexcept>
+#include <string>
 
 namespace basalt::models::inkling2 {
 namespace {
@@ -782,6 +783,8 @@ void l2_fill(const void* p, uint64_t bytes, int blocks, uint32_t* sink, void* st
     if (bytes == 0 || bytes % 16 || blocks <= 0) throw std::runtime_error("inkling2 l2_fill: bytes or blocks");
     l2_fill_kernel<<<blocks, 256, 0, (cudaStream_t) stream>>>((const uint4*) p, bytes / 16, sink);
     check("l2_fill");
+}
+
 bool expert_read_ahead_enabled() {
 #if BASALT_CUDA_CC >= 90
     return true;

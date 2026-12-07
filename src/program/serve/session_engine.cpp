@@ -1135,10 +1135,6 @@ public:
     bool window_cold() const { return rt_.session().window_cold(); }
     void observe_policy(bool from_sfx, bool from_grammar, int n_neural, int T, int a, int sfx_match, Clock::time_point round0) {
         if (ppl != nullptr) return;   // a quality gate's windows are forced, not drafted
-        const basalt::model::ModelSession& s = rt_.session();
-        const double ms = s.window_cold() ? 0.0 : std::chrono::duration<double, std::milli>(Clock::now() - round0).count() - s.window_capture_ms();
-    void observe_policy(bool from_sfx, bool from_grammar, int n_neural, int T, int a, int sfx_match, Clock::time_point round0) {
-        if (ppl != nullptr) return;   // a quality gate's windows are forced, not drafted
         const double ms = rt_.session().window_cold() ? 0.0 : std::chrono::duration<double, std::milli>(Clock::now() - round0).count();
         if (!from_grammar) {
             if (from_sfx) rt_.policy->observe(true, T, a, sfx_match, ms);

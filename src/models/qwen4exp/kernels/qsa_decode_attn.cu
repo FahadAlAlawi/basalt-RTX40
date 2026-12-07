@@ -3,9 +3,6 @@
 #include "basalt/models/qwen4exp/kernels/kv_q8.hpp"
 #include "basalt/kernels/packed_byte.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
-#include "basalt/models/qwen4exp/kernels/kv_k8v5.hpp"
-#include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
-#include "basalt/kernels/kv_fp4.cuh"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -15,36 +12,60 @@
 #include <cstdlib>
 #include "basalt/log.hpp"
 
-#include "basalt/models/qwen4exp/shape.hpp"
-
 namespace basalt::kernels {
-using models::qwen4exp::kFlash;
-using models::qwen4exp::kMoe;
-using models::qwen4exp::kMoeShape;
-using models::qwen4exp::kA3b;
-using models::qwen4exp::kA3bShape;
-using models::qwen4exp::kShapeCount;
-using models::qwen4exp::shape_index;
-static_assert(kShapeCount == 3, "each shape runs a copy of this file's code below (its own or one of the same width) and has a case in each entry point");
+namespace {
 
 constexpr int HD = 256;          // head_dim
 constexpr int CHUNK = 64;        // cells per block
 constexpr int THREADS = 256;
 constexpr int WARPS = THREADS / 32;
 
-// the entry points, to the active shape's copy
-void qsa_decode_attn_batch(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* steps, int64_t cap, const QsaShapes& s, float* scratch, float* attn, int64_t n_q, void* stream) {
-    switch (shape_index()) {
-        case kMoeShape: q4_moe::qsa_decode_attn_batch(q, pools, ids, steps, cap, s, scratch, attn, n_q, stream); break;
-        case kA3bShape: q4_moe::qsa_decode_attn_batch(q, pools, ids, steps, cap, s, scratch, attn, n_q, stream); break;
-        default: q4_flash::qsa_decode_attn_batch(q, pools, ids, steps, cap, s, scratch, attn, n_q, stream);
+__device__ __forceinline__ float warp_sum(float v) {
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) v += __shfl_xor_sync(0xffffffffu, v, o);
+    return v;
+}
+__device__ __forceinline__ float warp_max(float v) {
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, o));
+    return v;
+}
+
+// 8 consecutive values of one cell's key or value row for KV head `kvh`, dimensions [d0, d0+8).
+// Per-format bodies; `load8` below is the KV_MODE dispatcher. value=false is the K side, true the V side.
+__device__ __forceinline__ void load8_f16(const QsaAttnPools& p, bool value, long long row, int d0, float* out) {
+    const uint16_t* base = (value ? p.v_pool : p.k_pool) + row * HD + d0;
+    const uint4 raw = *reinterpret_cast<const uint4*>(base);
+    const __half2* h2 = reinterpret_cast<const __half2*>(&raw);
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+        const float2 f = __half22float2(h2[j]);
+        out[2 * j] = f.x;
+        out[2 * j + 1] = f.y;
     }
 }
-void qsa_decode_attn_seg_k8v5(const float* q, const QsaSegTable& t, const int32_t* ids, const int32_t* steps, int64_t cap, const QsaShapes& s, float* scratch, float* attn, int64_t n_q, void* stream) {
-    switch (shape_index()) {
-        case kMoeShape: q4_moe::qsa_decode_attn_seg_k8v5(q, t, ids, steps, cap, s, scratch, attn, n_q, stream); break;
-        case kA3bShape: q4_moe::qsa_decode_attn_seg_k8v5(q, t, ids, steps, cap, s, scratch, attn, n_q, stream); break;
-        default: q4_flash::qsa_decode_attn_seg_k8v5(q, t, ids, steps, cap, s, scratch, attn, n_q, stream);
+__device__ __forceinline__ void load8_q8(const QsaAttnPools& p, bool value, long long row, int d0, float* out) {
+    const int8_t* codes = (value ? p.v_q : p.k_q) + row * HD + d0;
+    const uint16_t sbits = (value ? p.v_scale : p.k_scale)[row * (HD / KV_Q8_GROUP) + d0 / KV_Q8_GROUP];
+    const float sc = __half2float(__ushort_as_half(sbits));
+    const uint2 raw = *reinterpret_cast<const uint2*>(codes);
+#pragma unroll
+    for (int j = 0; j < 8; ++j) out[j] = (float) packed_s8(j < 4 ? raw.x : raw.y, j & 3) * sc;
+}
+__device__ __forceinline__ void load8_q4(const QsaAttnPools& p, bool value, long long row, int d0, float* out) {
+    constexpr int bytes_per_head = (HD / QK4_0) * sizeof(block_q4_0);
+    const int b = d0 / QK4_0;
+    const int rem = d0 % QK4_0;
+    const block_q4_0* blk = reinterpret_cast<const block_q4_0*>((value ? p.v_q4 : p.k_q4) + row * bytes_per_head) + b;
+    const float d = __half2float(__ushort_as_half(blk->d));
+    const int j = (rem == 0 || rem == 16) ? 0 : 8;
+    const uint8_t* bytes = blk->qs + j;
+    if (rem < 16) {
+#pragma unroll
+        for (int k = 0; k < 8; ++k) out[k] = (float) ((int)(bytes[k] & 0x0F) - 8) * d;
+    } else {
+#pragma unroll
+        for (int k = 0; k < 8; ++k) out[k] = (float) ((int)(bytes[k] >> 4) - 8) * d;
     }
 }
 template <int KV_MODE>
@@ -242,11 +263,8 @@ void qsa_decode_attn_batch(const float* q, const QsaAttnPools& pools, const int3
 }
 
 uint64_t qsa_decode_attn_scratch_floats(int64_t cap, const QsaShapes& s) {
-    switch (shape_index()) {
-        case kMoeShape: return q4_moe::qsa_decode_attn_scratch_floats(cap, s);
-        case kA3bShape: return q4_moe::qsa_decode_attn_scratch_floats(cap, s);
-        default: return q4_flash::qsa_decode_attn_scratch_floats(cap, s);
-    }
+    const int64_t chunks = (cap + CHUNK - 1) / CHUNK;
+    return (uint64_t) chunks * (uint64_t) s.n_head * (HD + 2) + 64;
 }
 
 void qsa_decode_attn_step(const float* q, const QsaAttnPools& pools, const int32_t* ids, const int32_t* step,

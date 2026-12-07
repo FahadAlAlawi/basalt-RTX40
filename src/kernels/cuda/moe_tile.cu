@@ -2,13 +2,22 @@
 // products on the pipelined kernels of kernels/cuda/expert_tma.cuh over moe_plan's groups, the activations as f16 rows
 // at xh_pos, FP32 accumulation. An entry's bits do not depend on the tile shape or the pairs beside it
 // (expert_tile.cuh), so one shape serves every window.
+//
+// The pipelined kernels need 9.0's TMA and mbarrier transaction counts; below it (this build's 8.9) the same decode and
+// the same MMA chains run from plain global-memory loads (gate_up_plain, down_plain), one work item a tile of entries by
+// a block's rows, so every pair count gets the tile kernels' bits without a stage in between.
 #include "basalt/kernels/moe_ffn.hpp"
 
+#include "basalt/core/cuda_cc.hpp"
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/expert_rows.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/log.hpp"
+#if BASALT_CUDA_CC >= 90
 #include "kernels/cuda/expert_tma.cuh"
+#else
+#include "kernels/cuda/expert_tile.cuh"
+#endif
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -41,6 +50,8 @@ __global__ void rows_kernel(const float* __restrict__ x, int words, uint32_t* __
     xh[i] = *reinterpret_cast<const uint32_t*>(&h);
 }
 
+#if BASALT_CUDA_CC >= 90
+
 // Gate/up: below kWideGateUp pairs 32 gate and 32 up rows an item by 8 entries over four stages (twice the items: a
 // small window's few experts still fill a card of many SMs) on the FP32 rows themselves, from there 64 + 64 rows by 16
 // entries over three (a wide window reads an expert's rows once) on the rows kernel's f16 rows. Down (its K is two stages): 64 rows by 8 entries, or 128 rows by 16 from
@@ -55,6 +66,8 @@ constexpr int kMidGateUp = 1024;
 using Down = xt::TmaCfg<kFf, 4, 8, 2, false, 256, 4>;
 using DownWide = xt::TmaCfg<kFf, 8, 16, 2>;
 constexpr int kWideDown = 1024;
+
+#endif  // BASALT_CUDA_CC >= 90
 
 xt::Plan plan_of(const TilePlan& p) {
     xt::Plan x;
@@ -78,6 +91,8 @@ NativeExpertLayout layout_of(const Experts& e) {
     L.bytes = tail_offset(e.hidden, e.ff) + 16;   // expert_scale reads the FP32 tail at bytes - 16
     return L;
 }
+
+#if BASALT_CUDA_CC >= 90
 
 // the kernel's shared memory set and its persistent grid (resident blocks on every SM), once per device
 template<class C>
@@ -106,6 +121,140 @@ void gate_up_one(const Experts& e, const TilePlan& p, const void* xh, uint16_t* 
                plan_of(p), layout_of(e), xh, h);
 }
 
+#else  // BASALT_CUDA_CC < 90
+
+// The plain path: expert_tile.cuh's decode and MMA chains with no stage between the blob and the registers. A warp holds
+// its thread's gate and up row (or its two down channels) of one 64-value block, reads the tile's entries' activation
+// words from global memory, and multiplies them with the same m16n8k16 instruction the pipelined kernels issue, so each
+// chain's FP32 sum takes the same products in the same order and a pair keeps the tile kernels' bits.
+constexpr int kTt = 32;                    // entries a tile carries (find_tile's widest, the MMA's 8 columns four times)
+constexpr int kEntryBlocks = kTt / 8;      // the 8-entry blocks a tile's entries come in
+constexpr int kWarps = 8;                  // a block's warps
+constexpr int kBlockRows = 8 * kWarps;     // gate (and up) rows a block writes
+constexpr int kBlockCh = 16 * kWarps;      // down channels a block writes
+
+// Gate/up: a warp's 8 gate rows and the up rows beside them, the tile's entries as the MMA's columns. The arithmetic is
+// consume()'s: every 64-value block's four k16 products land in the four FP32 chains m, added (c0 + c1) + (c2 + c3),
+// times the expert's gate and up scales, then SwiGLU, h as f16 at xh_pos.
+__global__ void __launch_bounds__(256, 1) gate_up_plain(xt::Plan P, NativeExpertLayout L, const uint16_t* __restrict__ X,
+                                                       uint16_t* __restrict__ H) {
+    __shared__ int s_t[3];
+    if (threadIdx.x < 32) xt::find_tile<kTt>(P, (int) blockIdx.x, s_t);
+    __syncthreads();
+    const int gi = s_t[0];
+    if (gi < 0) return;
+    const int e0 = s_t[1], n = s_t[2];
+    const uint8_t* blob = reinterpret_cast<const uint8_t*>(P.ptr[gi]);
+    const float sg = xt::expert_scale<xt::kNvfp4>(blob, L, 0), su = xt::expert_scale<xt::kNvfp4>(blob, L, 1);
+    const int lane = threadIdx.x & 31, w = threadIdx.x >> 5, g = lane >> 2, c = lane & 3;
+    const int i = (int) blockIdx.y * kBlockRows + 8 * w + g;   // gate row i, its up row at the same offset
+    const uint8_t* grows = blob + (size_t) i * L.gu_row;
+    const uint8_t* urows = blob + L.up_off + (size_t) i * L.up_row;
+    float acc[kEntryBlocks][4][4];   // [entry block][chain][value]
+#pragma unroll
+    for (int nb = 0; nb < kEntryBlocks; ++nb)
+#pragma unroll
+        for (int m = 0; m < 4; ++m)
+#pragma unroll
+            for (int p = 0; p < 4; ++p) acc[nb][m][p] = 0.0f;
+    const int nblk = (int) L.n_embd / 64;
+#pragma unroll 1
+    for (int blk = 0; blk < nblk; ++blk) {
+        uint32_t pa[8], pb[8];
+        xt::decode_row<xt::kNvfp4>(grows, 0, blk, c, pa);
+        xt::decode_row<xt::kNvfp4>(urows, 0, blk, c, pb);
+        uint4 b[kEntryBlocks][2];
+#pragma unroll
+        for (int nb = 0; nb < kEntryBlocks; ++nb) {
+            const int t = nb * 8 + g;
+            const uint16_t* ar = X + (size_t) (t < n ? P.tok[e0 + t] : 0) * L.n_embd + blk * 64 + 16 * c;
+            b[nb][0] = *reinterpret_cast<const uint4*>(ar);
+            b[nb][1] = *reinterpret_cast<const uint4*>(ar + 8);
+        }
+#pragma unroll
+        for (int m = 0; m < 4; ++m) {
+            const uint32_t a[4] = {pa[2 * m], pb[2 * m], pa[2 * m + 1], pb[2 * m + 1]};
+#pragma unroll
+            for (int nb = 0; nb < kEntryBlocks; ++nb) {
+                const uint4& bb = b[nb][m >> 1];
+                if (m & 1) xt::mma16816<false>(acc[nb][m], a, bb.z, bb.w);
+                else xt::mma16816<false>(acc[nb][m], a, bb.x, bb.y);
+            }
+        }
+    }
+    const int pos = xt::xh_pos(i);
+#pragma unroll
+    for (int nb = 0; nb < kEntryBlocks; ++nb)
+#pragma unroll
+        for (int p = 0; p < 2; ++p) {
+            const int t = nb * 8 + 2 * c + p;
+            if (t >= n) continue;
+            const float hv = xt::swiglu(L, __fmul_rn(xt::chains(acc[nb], p), sg), __fmul_rn(xt::chains(acc[nb], 2 + p), su));
+            H[(size_t) (e0 + t) * L.n_ff + pos] = __half_as_ushort(__float2half_rn(hv));
+        }
+}
+
+// Down: a warp's 16 channels, the tile's entries as the MMA's columns; a thread's two channels ch and ch + 1 are its
+// fragment's rows g and g + 8, and rows P.dst of y are written as FP32 pairs of adjacent channels.
+__global__ void __launch_bounds__(256, 1) down_plain(xt::Plan P, NativeExpertLayout L, const uint16_t* __restrict__ H,
+                                                     float* __restrict__ out) {
+    __shared__ int s_t[3];
+    if (threadIdx.x < 32) xt::find_tile<kTt>(P, (int) blockIdx.x, s_t);
+    __syncthreads();
+    const int gi = s_t[0];
+    if (gi < 0) return;
+    const int e0 = s_t[1], n = s_t[2];
+    const uint8_t* blob = reinterpret_cast<const uint8_t*>(P.ptr[gi]);
+    const float sd = xt::expert_scale<xt::kNvfp4>(blob, L, 2);
+    const int lane = threadIdx.x & 31, w = threadIdx.x >> 5, g = lane >> 2, c = lane & 3;
+    const int ch = (int) blockIdx.y * kBlockCh + 16 * w + 2 * g;   // channels ch and ch + 1
+    const uint8_t* w0 = blob + L.down_off + (size_t) ch * L.d_row;
+    const uint8_t* w1 = w0 + L.d_row;
+    float acc[kEntryBlocks][4][4];
+#pragma unroll
+    for (int nb = 0; nb < kEntryBlocks; ++nb)
+#pragma unroll
+        for (int m = 0; m < 4; ++m)
+#pragma unroll
+            for (int p = 0; p < 4; ++p) acc[nb][m][p] = 0.0f;
+    const int nblk = (int) L.n_ff / 64;
+#pragma unroll 1
+    for (int blk = 0; blk < nblk; ++blk) {
+        uint32_t pa[8], pb[8];
+        xt::decode_row<xt::kNvfp4>(w0, 0, blk, c, pa);
+        xt::decode_row<xt::kNvfp4>(w1, 0, blk, c, pb);
+        uint4 b[kEntryBlocks][2];
+#pragma unroll
+        for (int nb = 0; nb < kEntryBlocks; ++nb) {
+            const int t = nb * 8 + g;
+            const uint16_t* ar = H + (size_t) (e0 + (t < n ? t : 0)) * L.n_ff + blk * 64 + 16 * c;
+            b[nb][0] = *reinterpret_cast<const uint4*>(ar);
+            b[nb][1] = *reinterpret_cast<const uint4*>(ar + 8);
+        }
+#pragma unroll
+        for (int m = 0; m < 4; ++m) {
+            const uint32_t a[4] = {pa[2 * m], pb[2 * m], pa[2 * m + 1], pb[2 * m + 1]};
+#pragma unroll
+            for (int nb = 0; nb < kEntryBlocks; ++nb) {
+                const uint4& bb = b[nb][m >> 1];
+                if (m & 1) xt::mma16816<false>(acc[nb][m], a, bb.z, bb.w);
+                else xt::mma16816<false>(acc[nb][m], a, bb.x, bb.y);
+            }
+        }
+    }
+#pragma unroll
+    for (int nb = 0; nb < kEntryBlocks; ++nb)
+#pragma unroll
+        for (int p = 0; p < 2; ++p) {
+            const int t = nb * 8 + 2 * c + p;
+            if (t >= n) continue;
+            const float2 v = make_float2(__fmul_rn(xt::chains(acc[nb], p), sd), __fmul_rn(xt::chains(acc[nb], 2 + p), sd));
+            *reinterpret_cast<float2*>(out + (size_t) P.dst[e0 + t] * L.n_embd + ch) = v;
+        }
+}
+
+#endif  // BASALT_CUDA_CC >= 90
+
 void check_shape(const Experts& e, const TilePlan& p, const char* what) {
     if (e.hidden != kHidden || e.ff != kFf || e.n_expert > xt::kMaxGroups || p.pairs > kPlanMaxPairs) {
         basalt::log::error("basalt", "%s: hidden %d, width %d, %d experts, %d pairs (built for %d x %d, %d experts)", what, e.hidden,
@@ -120,6 +269,7 @@ void gate_up_tile(const Experts& e, const TilePlan& p, const float* x, int rows,
     if (p.pairs <= 0) return;
     check_shape(e, p, "moe gate_up_tile");
     const cudaStream_t s = (cudaStream_t) stream;
+#if BASALT_CUDA_CC >= 90
     if (p.pairs < kWideGateUp) {
         gate_up_one<GateUpSmall>(e, p, x, h, s);
     } else {
@@ -128,9 +278,17 @@ void gate_up_tile(const Experts& e, const TilePlan& p, const float* x, int rows,
         if (p.pairs <= kMidGateUp) gate_up_one<GateUpMid>(e, p, xh, h, s);
         else gate_up_one<GateUp>(e, p, xh, h, s);
     }
+#else
+    // the f16 rows at every pair count: the pipelined shapes' FP32 stage packs the same words rows_kernel does
+    const int words = rows * kHidden / 2;
+    launch_pdl(rows_kernel, dim3((unsigned) ((words + 255) / 256)), dim3(256), 0, s, x, words, reinterpret_cast<uint32_t*>(xh));
+    const int tiles = xt::max_tiles(p.pairs, e.n_expert, kTt);
+    launch_pdl(gate_up_plain, dim3((unsigned) tiles, kFf / kBlockRows), dim3(256), 0, s, plan_of(p), layout_of(e), xh, h);
+#endif
     check("moe gate_up_tile");
 }
 
+#if BASALT_CUDA_CC >= 90
 namespace {
 template<class C>
 void down_one(const Experts& e, const TilePlan& p, const uint16_t* h, float* y, cudaStream_t s) {
@@ -140,12 +298,19 @@ void down_one(const Experts& e, const TilePlan& p, const uint16_t* h, float* y, 
                layout_of(e), h, y);
 }
 }  // namespace
+#endif
 
 void down_tile(const Experts& e, const TilePlan& p, const uint16_t* h, float* y, void* stream) {
     if (p.pairs <= 0) return;
     check_shape(e, p, "moe down_tile");
+#if BASALT_CUDA_CC >= 90
     if (p.pairs < kWideDown) down_one<Down>(e, p, h, y, (cudaStream_t) stream);
     else down_one<DownWide>(e, p, h, y, (cudaStream_t) stream);
+#else
+    const int tiles = xt::max_tiles(p.pairs, e.n_expert, kTt);
+    launch_pdl(down_plain, dim3((unsigned) tiles, kHidden / kBlockCh), dim3(256), 0, (cudaStream_t) stream, plan_of(p),
+               layout_of(e), h, y);
+#endif
     check("moe down_tile");
 }
 

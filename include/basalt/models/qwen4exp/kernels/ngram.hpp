@@ -81,6 +81,10 @@ struct PleConsts {
     int32_t eos = PLE_EOS_TOKEN_ID;   ///< the id that ends a document: the history behind it is cut
 };
 PleConsts ple_artifact_consts();
+/// The constants a pack's metadata states (`qwen4exp.ple.layer_multipliers`, `ple.head_vocab_sizes`, `ple.head_offsets`, and
+/// `ple.eos_token_id` when it names one),
+/// which are the n-gram hash of that model: another config hashes into another table. Empty string on success.
+std::string ple_consts_from_meta(const GgufFile& g, PleConsts& out);
 /// Read PLE hash constants from a GGUF file (falls back to ple_artifact_consts() when keys are absent).
 PleConsts ple_consts_from_gguf(const std::string& gguf_path);
 
@@ -115,6 +119,13 @@ int iq4nl_code(int code);
 /// so byte j carries elements j and j+16 - NOT 2j and 2j+1, which is the natural reading and which produces
 /// a perfectly plausible embedding of the wrong 160 values.
 void iq4nl_dequant_row(const uint8_t* row, float* out, int head_dim = PLE_HEAD_DIM);
+
+/// One EXL3 n-gram row (ExLlamaV3's exl3_ngram_trellis) -> 160 floats.  The row is 1 + 10 K little-endian uint16:
+/// an fp16 scale, then a tail-biting ring of 160 steps of K bits, step i in stream bits [i K, (i + 1) K), least
+/// significant bit first.  Step i's 16-bit state has its own K bits lowest and the earlier steps' above them, and
+///     out[i] = fp16(fma(1024 + S, 0x1eee, 0xc931)) * scale + bias[i],   S = bytesum(state * 0x83DCD12D mod 2^32)
+/// in float; `bias160` is the row's head's 160 values (`per_layer_token_embd.head_bias`), or null for none.
+void exl3_ring_dequant_row(const uint8_t* row, int k, const float* bias160, float* out160, int hd = PLE_HEAD_DIM);
 
 /// How the table's rows are read. `Direct` is the default: 4 KiB reads from the SSD (platform::DirectFile),
 /// so the table never occupies the process's memory. `Mmap` is the earlier memory-mapped path, kept as the

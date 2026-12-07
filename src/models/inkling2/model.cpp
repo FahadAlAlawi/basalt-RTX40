@@ -629,11 +629,14 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
         // with the pool a session's rings are a fixed region of it (ring_on), mapped while it holds a conversation
         const auto ring_on = [&](int c) { return req.kv_pool ? session_ring_bytes(g, want, fp8_, int8_, nvfp4_, cut_, c) : 0; };
         const auto own_on = [&](int c) {
-            return session_bytes(g, want, fp8_, int8_, nvfp4_, cut_, c) - ring_on(c) + (c == 0 && dspark_ ? dspark_session_bytes(pack_) : 0 + (zha_.enabled ? zha_.vram_estimate_bytes(c) : 0);
+            return session_bytes(g, want, fp8_, int8_, nvfp4_, cut_, c) - ring_on(c) +
+                   (c == 0 && dspark_ ? dspark_session_bytes(pack_, want, zha_.enabled) : 0) +
+                   (zha_.enabled ? zha_.vram_estimate_bytes(c) : 0);
         };
         // a pool of `positions` positions of one session (its granules rounded as `round` says)
         const auto one_on = [&](int c, int64_t positions, uint64_t round) {
-            return pool_bytes(g, positions, fp8_, int8_, nvfp4_, round, cut_, c) + (c == 0 && dspark_ ? dspark_pool_bytes(pack_, positions, round, int8_) : 0);
+            return pool_bytes(g, positions, fp8_, int8_, nvfp4_, round, cut_, c) +
+                   (c == 0 && dspark_ ? dspark_pool_bytes(pack_, positions, round, zha_.enabled) : 0);
         };
         // the least pool: one session at the whole context with its rings (the pool takes what is left after the experts, and
         // the card's idle room holds expert copies that give way as caches grow; a conversation beyond the pool waits for room
@@ -768,7 +771,6 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
                 }
                 has_spill_ = spill_.any();
                 if (has_spill_) {
-                    heat_.start((size_t) g.n_layers * g.n_expert, g.n_expert, spill_.ram, visits);
                     // the RAM experts, the most routed first (the profile's order; without one, layer by layer)
                     for (const auto& [l, e] : rank)
                         if (!spill_.slot[(size_t) l].empty() && spill_.slot[(size_t) l][(size_t) e] >= g.n_expert - spill_.n_spill[(size_t) l])
@@ -777,8 +779,6 @@ model::Result InklingModel::plan(const model::LoadRequest& req, core::LoadPlan& 
                         for (int l = 0; l < g.n_layers; ++l)
                             for (int e = 0; e < g.n_expert; ++e)
                                 if (!on_card(l, e)) spill_order_.emplace_back(l, e);
-                    std::vector<int> visits((size_t) g.n_layers, 0);
-                    for (const Visit& v : g.visits) ++visits[(size_t) v.layer];
                     heat_.start((size_t) g.n_layers * g.n_expert, g.n_expert, spill_order_, visits);
                     uint64_t ram = 0;
                     for (int l = 0; l < g.n_layers; ++l) ram += (uint64_t) spill_.n_spill[(size_t) l] * stride[(size_t) l];
@@ -1515,7 +1515,6 @@ model::Result InklingModel::attach(const model::LoadRequest&, std::vector<std::u
                         std::to_string(free_b / kMiB) + " MiB free; lower --max-context or --spec, or use a bigger card"};
         }
     }
-    if (copies()) {   // the sessions' buffers are in place (their caches back only what the pool gave them): the RAM experts
     if (spill_mapped_) {
         std::string map_err;
         experts_map_ = platform::MappedFile::open_ro(pack_path_, &map_err);
@@ -1538,10 +1537,7 @@ model::Result InklingModel::attach(const model::LoadRequest&, std::vector<std::u
         }
         platform::ram_guard_reclaim_view(experts_map_->data(), experts_map_->size());
     }
-    if (copies()) {   // the sessions' buffers are in place (an elastic spill's caches back only their base): the RAM experts
-=======
     if (copies()) {   // the sessions' buffers are in place (their caches back only what the pool gave them): the RAM experts
->>>>>>> 351f8052 (inkling2: expert copies follow the conversation at every context)
                       // come back while the card has room beyond its spare
         size_t was_b = 0, free_b = 0, total_b = 0;
         basalt::core::gpu_mem_info(&was_b, &total_b);

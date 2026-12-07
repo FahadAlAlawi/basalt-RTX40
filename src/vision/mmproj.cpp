@@ -108,6 +108,16 @@ void Mmproj::release() {
 Mmproj::~Mmproj() { release(); }
 
 bool Mmproj::open(const core::FileRange& range, std::string& err, const char* projector, bool prefer_mmap) {
+    release();
+    hp_ = {};
+    projector_.clear();
+    size_ = 0;
+    err.clear();
+    auto fail = [&](const std::string& msg) {
+        release();
+        err = msg;
+        return false;
+    };
     const std::string& path = range.path;
     const uint64_t offset = range.offset, file_bytes = range.size();
     uint64_t whole = 0;

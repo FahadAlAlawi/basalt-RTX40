@@ -271,24 +271,8 @@ bool QfnEngine::probe_adapt(const std::string& cmd, std::string& e) {
     ba_win = 0;
     xq_saturated = false;
     prof_rank = rank_new;
-    if (dflash2_on) {
-        const double total_e = std::max(1.0, (double) g.n_layers * (double) g.n_expert);
-        const double off_card = std::clamp(1.0 - (double) xcache.slots() / total_e, 0.0, 1.0);
-        (*policy) = basalt::spec::DraftPolicy(S, 0.03, true, off_card);
-    } else {
-        (*policy) = basalt::spec::DraftPolicy(S, 0.03, false);
-    }
-    (*bpolicy) = basalt::spec::DraftPolicy(S, 0.03, false);
-    // a request after this reads its whole prompt
-    ckd_finish();
-    live.clear();
-    live_imgs.clear();
-    live_ok = false;
-    checks.clear();
-    for (BSlot& sl : bs)
-        if (!sl.active) sl.cached = false;
-    (void) conversations->take_reuse(rsp);
-    while (conversations->size() > 0) (void) conversations->take(0);
+    // (the shared engine's conversations stay as they are: their cells and running state do not depend on where the experts
+    // sit; only the policy and routing counts above start again, and the cells every session backed past READY stay backed)
     o.adapt_every = every;
     o.adapt_swaps = swaps_n;
     o.adapt_decay = decay;

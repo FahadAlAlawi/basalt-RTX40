@@ -1467,6 +1467,7 @@ struct FusedSmem {
     float pacc[kGroup][kHeadDim];
 };
 
+#if BASALT_CUDA_CC >= 90
 #define INK_CLUSTER_DIMS   // no cluster attribute below compute capability 9.0; the kernel traps if it is ever launched
 
 template <bool FP8, bool INT8, int ROWS, bool NVFP4 = false>

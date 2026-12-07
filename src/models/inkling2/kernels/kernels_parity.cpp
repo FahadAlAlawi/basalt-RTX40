@@ -2596,6 +2596,8 @@ void bench_projection_l2() {
     cudaEventDestroy(e0);
     cudaEventDestroy(e1);
     for (void* p : {(void*) planes, xq, (void*) y, (void*) sink}) cudaFree(p);
+}
+
 void test_attn_gate_q8_1() {
     std::printf("attn_gate_q8_1\n");
     constexpr int kOutCols = kHeads * kHeadDim;

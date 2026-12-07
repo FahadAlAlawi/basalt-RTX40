@@ -834,29 +834,6 @@ int run_grammar_guard_test() {
     {   // Guard::propose_drafts & Guard::refine_drafts: pruning, forced completion, lazy triggers, thinking, blocks, and verify-loop parity
         const ToolForm saved_tf = tool_form();
         const ReplyForm saved_rf = reply_form();
-    {   // Guard::propose_drafts & Guard::refine_drafts: pruning, forced completion, lazy triggers, thinking, blocks, and verify-loop parity
-        const ToolForm saved_tf = tool_form();
-        const ReplyForm saved_rf = reply_form();
-        auto load_chars = []() {
-            std::vector<std::string> ch;
-            for (int c = 32; c <= 126; ++c) ch.push_back(std::string(1, (char) c));
-            ch.push_back("\n");   // 95
-            ch.push_back("\t");   // 96
-            ch.push_back("");     // 97: eos
-            ch.push_back("");     // 98: eos
-            PackVocab cpv;
-            cpv.vocab = std::make_shared<const Vocab>(std::move(ch), std::vector<int32_t>{97, 98});
-            return cpv;
-        };
-        auto scan_text = [](Guard& g, const std::string& s) {
-            std::vector<int32_t> ids;
-            for (unsigned char c : s) {
-                if (c >= 32 && c <= 126) ids.push_back((int32_t) (c - 32));
-                else if (c == '\n') ids.push_back(95);
-                else if (c == '\t') ids.push_back(96);
-            }
-            return g.scan(ids.data(), (int) ids.size(), 0);
-        };
         ToolForm tf;
         tf.call_open = "<tool_call>\n";
         tf.call_close = "</tool_call>";

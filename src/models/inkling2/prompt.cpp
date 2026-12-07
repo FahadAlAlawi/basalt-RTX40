@@ -1067,9 +1067,9 @@ private:
     bool local_experts(const LayerWeights& w, int n, int rows) {
         const int E = g_.n_embd, F = g_.n_ff_exp, k = g_.n_used, pairs = rows * k;
         bk::moe_sort(b().ids, rows, k, n, b().sort_scr, b().bounds, b().tok, b().dst, b().exp, strm());
-        // fp4_cores(): the FP4 block-scaled tensor cores are sm_120a only, so below that the NVFP4 experts
-        // take the MMQ products, which read NVFP4 on every card (the Ada port)
-        if (w.gu_type == kTypeNvfp4 && w.d_type == kTypeNvfp4 && fp4_shape() && fp4_cores()) {
+        // fp4_shape(): the NVFP4 experts take the FP4 products only where the build has them (sm_120's block-scaled cores,
+        // or the Ada port's FP16 tensor-core form); elsewhere the MMQ products, which read NVFP4 on every card
+        if (w.gu_type == kTypeNvfp4 && w.d_type == kTypeNvfp4 && fp4_shape()) {
             return experts_fp4(w, n, rows);
         }
         if (w.gu_type == kTypeMxfp8 && w.d_type == kTypeMxfp8 && mxfp8_shape()) {
@@ -1129,7 +1129,8 @@ private:
         if (nxt >= 0) m_.prefetch_spill_layer(g_.visits[(size_t) walk_.steps[(size_t) nxt].visit].layer);
         else if (next_long_ && first_spill_ >= 0)
             m_.prefetch_spill_layer(g_.visits[(size_t) walk_.steps[(size_t) first_spill_].visit].layer);
-        return ok(cudaEventRecord(k.freed, k.stream)) && ok(cudaStreamWaitEvent(k.copy, k.freed, 0)) && m_.stage(l, nullptr, k.copy, !m_.peer_runs(l)) &&
+        return ok(cudaEventRecord(k.freed, k.stream)) && ok(cudaStreamWaitEvent(k.copy, k.freed, 0)) &&
+               m_.stage(l, nullptr, k.copy, stage_verdict(m_.layer_arena(l), m_.peer_runs(l)), !beside_) &&
                ok(cudaMemsetAsync(w.experts + (uint64_t) g_.n_expert * w.expert_stride, 0, kSlotGuard, k.copy)) &&
                ok(cudaEventRecord(k.staged, k.copy));
     }
@@ -1170,24 +1171,6 @@ private:
     // planes into H as the softcapped SwiGLU, H rounded per expert tile, then down into the pairs' rows.
 #if BASALT_CUDA_CC >= 100
     bool fp4_shape() const { return g_.n_embd == 2304 && g_.n_ff_exp == 1152 && g_.n_expert <= 1024; }
-    // The FP4 block-scaled tensor cores exist from compute capability 12.0 (moe_fp4 is built for it alone); below it the
-    // NVFP4 experts take the MMQ products, which read NVFP4 on every card. Per device: a layer split's cards may differ.
-    static bool fp4_cores() {
-        static std::atomic<signed char> known[64];   // per device: 0 unknown, 1 no, 2 yes
-        int dev = 0;
-        if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { (void) cudaGetLastError(); return false; }
-        signed char k = known[dev].load(std::memory_order_acquire);
-        if (k == 0) {
-            int major = 0;
-            if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) {
-                (void) cudaGetLastError();
-                return false;
-            }
-            k = major >= 12 ? 2 : 1;
-            known[dev].store(k, std::memory_order_release);
-        }
-        return k == 2;
-    }
     bool mxfp8_shape() const { return g_.n_embd % 128 == 0 && g_.n_ff_exp % 128 == 0 && g_.n_expert <= 1024; }
 #elif BASALT_CUDA_CC >= 89
     static bool ada_fp4_enabled() {
