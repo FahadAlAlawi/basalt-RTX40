@@ -7,8 +7,9 @@
 Run advanced AI models directly on your own hardware with optimized GPU execution, speculative decoding, efficient memory management, and OpenAI-compatible and Anthropic-compatible APIs.
 
 <p align="center">
+  <img src="docs/img/Qwen4.gif" alt="Qwen4 running" width="850"><br>
   <img src="docs/img/frontend-rtx40.png" alt="Basalt-RTX40 local AI interface" width="850">
-</p>
+  </p>
 
 ## Why Basalt-RTX40?
 The original Basalt project targets NVIDIA Blackwell GPUs. This fork brings its inference engine and optimizations to NVIDIA Ada Lovelace, extending Basalt to the entire RTX 40-Series lineup.
