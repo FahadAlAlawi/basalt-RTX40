@@ -1461,6 +1461,141 @@ constexpr int kTmaStage = 11776;          // bytes: the largest item (32 IQ4_NL 
 // older peer card compiles none of it, and the host side must not choose kind 1 there (the plain kernel
 // path below covers the same formats).
 
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900
+constexpr int kTmaGuRows = 8, kTmaDownRows = 32;
+
+struct DmTmaShared {
+    alignas(128) uint8_t stage[kTmaStages][kTmaStage];
+    alignas(8) unsigned long long bar[kTmaStages];
+    alignas(16) block_q8_1 hq[kDmMaxEnt * 20];
+    alignas(16) float out[kDmMaxEnt * kTmaDownRows];
+    int32_t start[kDmCap + 1], tok[kDmCap], dst[kDmCap];
+    unsigned long long gptr[kDmCap];
+};
+
+__device__ __forceinline__ uint32_t dm_smem(const void* p) { return (uint32_t) __cvta_generic_to_shared(p); }
+__device__ __forceinline__ void dm_bulk(void* dst, const void* src, uint32_t bytes, unsigned long long* bar) {
+    asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;" :: "r"(dm_smem(bar)), "r"(bytes) : "memory");
+    asm volatile("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];"
+                 :: "r"(dm_smem(dst)), "l"(src), "r"(bytes), "r"(dm_smem(bar)) : "memory");
+}
+__device__ __forceinline__ void dm_bar_wait(unsigned long long* bar, uint32_t parity) {
+    uint32_t ok = 0;
+    while (!ok)
+        asm volatile("{ .reg .pred p; mbarrier.try_wait.parity.shared::cta.b64 p, [%1], %2; selp.u32 %0, 1, 0, p; }"
+                     : "=r"(ok) : "r"(dm_smem(bar)), "r"(parity) : "memory");
+}
+
+// sm's groups (ng, start, gptr, tok, dst set) through the bulk-copy pipeline: block b of nb takes items b, b + nb, ...
+// (gate/up items of 8 rows, then down items of 32 rows); `base` counts the block's earlier items on these barriers
+// (their phases).  Returns the items it took.
+template<int TG, int TD>
+__device__ int dm_experts_tma(DmTmaShared& sm, int ng, const block_q8_1* __restrict__ xq, const NativeExpertLayout& L,
+                              float* gate, float* up, float* out, unsigned int* done, int b, int nb, int base) {
+    const int tid = threadIdx.x, warp = tid >> 5, lane = tid & 31;
+    const int nga = (int) (2 * L.n_ff / kTmaGuRows), ndn = (int) (L.n_embd / kTmaDownRows);
+    const int na = ng * nga, total = na + ng * ndn;
+    auto issue = [&](int k) {
+        const int it = b + k * nb;
+        if (it >= total) return;
+        const uint8_t* src;
+        uint32_t bytes;
+        if (it < na) {
+            const int g = it / nga, c = it - g * nga;
+            bytes = (uint32_t) (kTmaGuRows * L.gu_row);
+            src = (const uint8_t*) sm.gptr[g] + (size_t) c * bytes;
+        } else {
+            const int j = it - na, g = j / ndn, c = j - g * ndn;
+            bytes = (uint32_t) (kTmaDownRows * L.d_row);
+            src = (const uint8_t*) sm.gptr[g] + L.down_off + (size_t) c * bytes;
+        }
+        const int st = (base + k) % kTmaStages;
+        dm_bulk(sm.stage[st], src, bytes, &sm.bar[st]);
+    };
+    __syncthreads();                             // the stages' earlier contents are consumed
+    if (tid == 0)
+        for (int k = 0; k < kTmaStages - 1; ++k) issue(k);
+    int g_staged = -1, k = 0;
+    for (; b + k * nb < total; ++k) {
+        const int it = b + k * nb;
+        if (k > 0) __syncthreads();              // stage (k - 1) is consumed: refill it
+        if (tid == 0) {
+            // the warps read the stage with generic loads; the refill is an async-proxy write
+            asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
+            issue(k + kTmaStages - 1);
+        }
+        const int st = (base + k) % kTmaStages;
+        const uint32_t parity = (uint32_t) (((base + k) / kTmaStages) & 1);
+        const uint8_t* rows = sm.stage[st];
+        if (it < na) {
+            const int g = it / nga, c = it - g * nga;
+            dm_bar_wait(&sm.bar[st], parity);
+            dm_gu_row<TG, false>(rows + (size_t) warp * L.gu_row, c * kTmaGuRows + warp, sm.start[g], sm.start[g + 1],
+                                 sm.tok, xq, L, gate, up, nullptr, lane, sm.gptr[g]);
+            __threadfence();
+            __syncthreads();
+            if (tid == 0) atomicAdd(done + g, 1u);
+        } else {
+            const int j = it - na, g = j / ndn, c = j - g * ndn;
+            const int e0 = sm.start[g], e1 = sm.start[g + 1];
+            if (g != g_staged) {
+                if (tid == 0) {
+                    while (*(volatile unsigned int*) (done + g) < (unsigned int) nga) __nanosleep(20);
+                    __threadfence();
+                }
+                __syncthreads();
+                dm_swiglu_q8(gate, up, e0, e1, (int) L.n_ff, sm.hq, tid);
+                g_staged = g;
+                __syncthreads();
+            }
+            dm_bar_wait(&sm.bar[st], parity);
+            constexpr int R = dm_down_rows<TD>();
+#pragma unroll
+            for (int sb = 0; sb < kTmaDownRows / R; ++sb)
+                dm_down_item<TD>(rows + (size_t) (sb * R) * L.d_row, e0, e1, sm.hq, L, c * (kTmaDownRows / R) + sb,
+                                 sm.out + sb * R, tid, kTmaDownRows, sm.gptr[g]);
+            __syncthreads();
+            constexpr int q = kTmaDownRows / 4;
+            const int nq = (e1 - e0) * q;
+            for (int i = tid; i < nq; i += kDmThreads) {
+                const int e = i / q, cc = i - e * q;
+                *(float4*) (out + (size_t) sm.dst[e0 + e] * L.n_embd + c * kTmaDownRows + cc * 4) =
+                    *(const float4*) &sm.out[e * kTmaDownRows + cc * 4];
+            }
+        }
+    }
+    return k;
+}
+
+__device__ __forceinline__ void dm_bars_init(DmTmaShared& sm) {
+    if (threadIdx.x == 0) {
+        for (int i = 0; i < kTmaStages; ++i)
+            asm volatile("mbarrier.init.shared::cta.b64 [%0], 1;" :: "r"(dm_smem(&sm.bar[i])) : "memory");
+        asm volatile("fence.mbarrier_init.release.cluster;" ::: "memory");
+    }
+}
+
+template<int TG, int TD>
+__global__ void __launch_bounds__(kDmThreads) dm_vram_tma_kernel(const DmPlan* __restrict__ plan,
+                                                                 const block_q8_1* __restrict__ xq, NativeExpertLayout L,
+                                                                 float* gate, float* up, float* out, unsigned int* sync) {
+    __shared__ DmTmaShared sm;
+    const int tid = threadIdx.x;
+    const int ng = plan->counts[0];
+    for (int i = tid; i <= ng; i += kDmThreads) {
+        sm.start[i] = plan->start[i];
+        if (i < ng) sm.gptr[i] = plan->ptr[i];
+    }
+    for (int i = tid; i < kDmCap; i += kDmThreads) {
+        sm.tok[i] = plan->tok[i];
+        sm.dst[i] = plan->dst[i];
+    }
+    dm_bars_init(sm);
+    dm_experts_tma<TG, TD>(sm, ng, xq, L, gate, up, out, sync + 1, blockIdx.x, gridDim.x, 0);
+    if (dm_arrive(sync, gridDim.x, sync + 1, ng)) sync[0] = 0u;
+}
+#endif  // sm_90+ (the TMA pipeline)
+
 // ---------------------------------------------------------------- the VRAM share as three launches, NR rows a warp
 // row_dot_multi over NR rows at once: each row's sums are row_dot_multi's (the same calls, k lane-strided, added in the
 // same order, the same warp_sum); the rows only share the loop, so a warp has NR rows' loads in flight.
@@ -1582,6 +1717,25 @@ __global__ void __launch_bounds__(256) dm_gu_kernel(const DmPlan* __restrict__ p
     }
 }
 
+
+#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900  // the TMA kernel exists on this build
+template<int TG, int TD>
+int dm_vram_tma_blocks() {
+    static int known[64] = {};
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { cudaGetLastError(); return 0; }
+    if (known[dev] == 0) {
+        int sms = 0, per = 0;
+        if (cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) != cudaSuccess ||
+            cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per, dm_vram_tma_kernel<TG, TD>, kDmThreads, 0) != cudaSuccess) {
+            cudaGetLastError();
+            per = 0;
+        }
+        known[dev] = per > 0 ? sms * per : -1;
+    }
+    return known[dev];
+}
+#endif  // the TMA kernel exists on this build
 
 template<int TG, int TD>
 int dm_vram_blocks() {

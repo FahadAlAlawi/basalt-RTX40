@@ -117,6 +117,13 @@ __device__ __forceinline__ void mma_bf16(float& c0, float& c1, float& c2, float&
 // On RTX 5090, block-scaled FP8 avoids the plain form's half-rate FP32 accumulation.
 // UE8M0 0x7f is exactly 1: preserve the raw E4M3 dot product and keep the callers'
 // existing row scales in FP32 after the MMA. No operand repacking is needed.
+// Two E4M3 codes as two f16s (every E4M3 value is an f16), packed as an f16x2's bits - the
+// decode the below-10.0 branch of mma_fp8_e4m3 runs its f16 MMAs with.
+[[maybe_unused]] __device__ __forceinline__ unsigned fp8_e4m3x2_to_h2_bits(unsigned v) {
+    const __half2_raw h = __nv_cvt_fp8x2_to_halfraw2((__nv_fp8x2_storage_t)(v & 0xffffu), __NV_E4M3);
+    return (unsigned) h.x | ((unsigned) h.y << 16);
+}
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 1000
 __device__ __forceinline__ void mma_fp8_e4m3(float& c0, float& c1, float& c2, float& c3, unsigned a0, unsigned a1,
                                              unsigned a2, unsigned a3, unsigned b0, unsigned b1) {
     constexpr unsigned kUnitScale8 = 0x7Fu;
@@ -130,6 +137,27 @@ __device__ __forceinline__ void mma_fp8_e4m3(float& c0, float& c1, float& c2, fl
                  : "r"(a0), "r"(a1), "r"(a2), "r"(a3), "r"(b0), "r"(b1), "r"(kUnitScale8), "h"(kScaleBlockId),
                    "h"(kScaleThreadId), "r"(kUnitScale8), "h"(kScaleBlockId), "h"(kScaleThreadId));
 }
+#else
+// Below compute capability 10.0 the block-scaled mma does not exist (ptxas: sm_120a/121a only), and its UE8M0
+// 0x7f weights are exactly 1 - so the block's product is the raw E4M3 dot. Decode to f16 (exact) and run the same
+// k32 block as two m16n8k16 products into FP32, in moe_mxfp8.cu's proven Ada order; the callers' row scales still
+// multiply the result after the MMA, so the semantics are the block-scaled form's.
+__device__ __forceinline__ void mma_fp8_e4m3(float& c0, float& c1, float& c2, float& c3, unsigned a0, unsigned a1,
+                                             unsigned a2, unsigned a3, unsigned b0, unsigned b1) {
+    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
+                 "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
+                 : "+f"(c0), "+f"(c1), "+f"(c2), "+f"(c3)
+                 : "r"(fp8_e4m3x2_to_h2_bits(a0)), "r"(fp8_e4m3x2_to_h2_bits(a1)),
+                   "r"(fp8_e4m3x2_to_h2_bits(a0 >> 16)), "r"(fp8_e4m3x2_to_h2_bits(a1 >> 16)),
+                   "r"(fp8_e4m3x2_to_h2_bits(b0)), "r"(fp8_e4m3x2_to_h2_bits(b0 >> 16)));
+    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.f16.f16.f32 "
+                 "{%0,%1,%2,%3}, {%4,%5,%6,%7}, {%8,%9}, {%0,%1,%2,%3};\n"
+                 : "+f"(c0), "+f"(c1), "+f"(c2), "+f"(c3)
+                 : "r"(fp8_e4m3x2_to_h2_bits(a2)), "r"(fp8_e4m3x2_to_h2_bits(a3)),
+                   "r"(fp8_e4m3x2_to_h2_bits(a2 >> 16)), "r"(fp8_e4m3x2_to_h2_bits(a3 >> 16)),
+                   "r"(fp8_e4m3x2_to_h2_bits(b1)), "r"(fp8_e4m3x2_to_h2_bits(b1 >> 16)));
+}
+#endif
 
 // ---- pipeline -----------------------------------------------------------------------------------------------------
 
@@ -174,6 +202,7 @@ __device__ __forceinline__ void cta_mbarrier_init(std::uint64_t* barrier, std::u
 }
 
 __device__ __forceinline__ void cta_mbarrier_wait(std::uint64_t* barrier, std::uint32_t phase) {
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
     constexpr std::uint32_t kSuspendTicks = 0x989680;
     asm volatile("{\n"
                  ".reg .pred done;\n"
@@ -186,12 +215,23 @@ __device__ __forceinline__ void cta_mbarrier_wait(std::uint64_t* barrier, std::u
                  :
                  : "r"(smem_addr(barrier)), "r"(phase), "r"(kSuspendTicks)
                  : "memory");
+#else
+    // ptxas 13.4: every form of mbarrier.try_wait needs sm_90, so below it there is no barrier spin at all. Every
+    // call site a 8.9 build can reach sits in a host-gated or arch-gated section (the tma_device() family), where
+    // the wait never runs; the empty body only keeps those emitted call sites compiling.
+    (void) barrier;
+    (void) phase;
+#endif
 }
 
 __device__ __forceinline__ void cta_mbarrier_arrive(std::uint64_t* barrier) {
     asm volatile("mbarrier.arrive.shared::cta.b64 _, [%0];" : : "r"(smem_addr(barrier)) : "memory");
 }
 
+// The three transaction-count/cluster-fence/TMA primitives need sm_90+ (ptxas 13.4: mbarrier.arrive.expect_tx,
+// fence.mbarrier_init.release.cluster and cp.async.bulk.tensor all fail at sm_89). Below it the calling kernels
+// trap before reaching them - the host gates keep those unreachable on 8.9 (tma_device()'s family).
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
 __device__ __forceinline__ void cta_mbarrier_arrive_expect_tx(std::uint64_t* barrier, std::uint32_t bytes) {
     asm volatile("mbarrier.arrive.expect_tx.shared::cta.b64 _, [%0], %1;"
                  :
@@ -212,6 +252,11 @@ __device__ __forceinline__ void tma_load_2d(void* destination, const CUtensorMap
                  : "r"(smem_addr(destination)), "l"(map), "r"(c0), "r"(c1), "r"(smem_addr(barrier))
                  : "memory");
 }
+#else
+__device__ __forceinline__ void cta_mbarrier_arrive_expect_tx(std::uint64_t*, std::uint32_t) { __trap(); }
+__device__ __forceinline__ void cta_mbarrier_fence_init() { __trap(); }
+__device__ __forceinline__ void tma_load_2d(void*, const CUtensorMap*, int, int, std::uint64_t*) { __trap(); }
+#endif
 
 // ---- reductions ---------------------------------------------------------------------------------------------------
 
@@ -350,10 +395,17 @@ template <class... KernelArgs, class... CallArgs>
 
 // Every producer CTA must call this at least once or exit. This enables dependent scheduling but does not make
 // producer writes visible to the consumer.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
 __device__ __forceinline__ void trigger_dependents() { cudaTriggerProgrammaticLaunchCompletion(); }
 
 // Call on every consumer control path before its first access to producer-dependent data.
 __device__ __forceinline__ void wait_for_dependencies() { cudaGridDependencySynchronize(); }
+#else
+// griddepcontrol needs 9.0+: below it the programmatic edges are empty and the launches order the stream the plain
+// way - the same decision pdl.hpp makes for the decode chain.
+__device__ __forceinline__ void trigger_dependents() {}
+__device__ __forceinline__ void wait_for_dependencies() {}
+#endif
 
 // ---- host launch helpers ------------------------------------------------------------------------------------------
 

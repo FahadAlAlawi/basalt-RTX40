@@ -124,6 +124,19 @@ __device__ __forceinline__ void tma2d(void* dst, const TmaDesc* map, int k, int 
 // the TMA 128-byte swizzle of a [rows][128] tile
 __device__ __forceinline__ int sw(int row, int byte) { return row * BK + (byte ^ ((row & 7) << 4)); }
 
+// ---- below compute capability 9.0 (no TMA, no mbarrier transaction counts) --------------------------------------
+// gemm_kernel's tiles, ldmatrix fragments and int32 K-order dots stay the same; only the producer warp's TMA issues
+// and the ring's waits become cp.async staging by the consumer warps themselves, at the tensor map's swizzled
+// addresses, so every output keeps its bits. The bases ride the unused descriptors the gemv path's trick.
+[[maybe_unused]] __device__ __forceinline__ void cp16z(void* dst, const void* src, bool ok) {
+    asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;" ::"r"(su(dst)), "l"(src), "r"(ok ? 16 : 0) : "memory");
+}
+[[maybe_unused]] __device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;" ::: "memory"); }
+template <int N>
+[[maybe_unused]] __device__ __forceinline__ void cp_wait() {
+    asm volatile("cp.async.wait_group %0;" ::"n"(N) : "memory");
+}
+
 template <class C>
 __global__ void __launch_bounds__(C::NT, 1) gemm_kernel(const __grid_constant__ Args p) {
     extern __shared__ __align__(1024) unsigned char raw[];
@@ -176,6 +189,7 @@ __global__ void __launch_bounds__(C::NT, 1) gemm_kernel(const __grid_constant__ 
             u += kn;
         }
     };
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
     if (threadIdx.x == 0) {
 #pragma unroll
         for (int s = 0; s < C::ST; ++s) {
@@ -201,6 +215,32 @@ __global__ void __launch_bounds__(C::NT, 1) gemm_kernel(const __grid_constant__ 
         return;
     }
     const int tid = threadIdx.x - 32, lane = tid & 31, warp = tid >> 5, wtk = warp / C::WR, wrw = warp % C::WR;
+#else
+    // Below compute capability 9.0: no producer warp, no ring. Every consumer warp stages the tile with cp.async at
+    // the tensor map's swizzled addresses (the bases ride the unused descriptors - the gemv path's trick), waits its
+    // own group, and the block barrier publishes the stage. The 32 threads a TMA launch adds past the consumer warps
+    // exit here; __syncthreads never waits for an exited thread.
+    if (threadIdx.x >= C::WT * C::WR * 32) return;
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, wtk = warp / C::WR, wrw = warp % C::WR;
+    const int k_width = p.k_tiles * BK;
+    auto stage_tile = [&](const Piece& pc, int kt, int st) {
+        const unsigned char* act_src = reinterpret_cast<const unsigned char*>(uintptr_t(p.tm[0].w[0]));
+        const unsigned char* wt_src = reinterpret_cast<const unsigned char*>(uintptr_t(p.tm[1 + pc.si].w[0]));
+        const int seg_rows = p.seg[pc.si].rows;
+        const int per_row = BK / 16, chunks = (C::BT + C::BR) * per_row;
+        for (int t = tid; t < chunks; t += C::WT * C::WR * 32) {
+            const bool is_act = t < C::BT * per_row;
+            const int local = is_act ? t : t - C::BT * per_row;
+            const int row = local / per_row, byte = (local % per_row) * 16;
+            const int g_row = is_act ? pc.tok0 + row : pc.row0 + row;
+            const bool ok = is_act ? g_row < p.ntok : g_row < seg_rows;
+            const unsigned char* src = (is_act ? act_src : wt_src) + (int64_t) g_row * k_width + (pc.kt0 + kt) * BK + byte;
+            unsigned char* dst = is_act ? act + st * C::BT * BK + sw(row, byte) : wt + st * C::BR * BK + sw(row, byte);
+            cp16z(dst, src, ok);
+        }
+        cp_commit();
+    };
+#endif
     const int am = lane >> 3, a_row = (lane & 7) + ((am & 1) << 3), a_col = (am >> 1) * 16;
     // B: two 8-row tiles a ldmatrix.x4 (matrices: rows 0-7 then 8-15 of the pair, bytes 0-15 then 16-31 of the k32 step)
     const int b_row = (lane & 7) + ((lane >> 4) << 3), b_col = ((lane >> 3) & 1) * 16;
@@ -210,7 +250,13 @@ __global__ void __launch_bounds__(C::NT, 1) gemm_kernel(const __grid_constant__ 
         int acc[C::MT][C::MR][4] = {};
         for (int kt = 0; kt < pc.kn; ++kt, ++n) {
             const int st = n % C::ST;
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
             mb_wait(full + st, (n / C::ST) & 1u);
+#else
+            stage_tile(pc, kt, st);
+            cp_wait<0>();
+            __syncthreads();   // every warp's chunks of this tile have landed
+#endif
             const unsigned char* as = act + st * C::BT * BK;
             const unsigned char* ws = wt + st * C::BR * BK;
             unsigned af[2][C::MT][4], bf[2][C::MR][2];
@@ -235,8 +281,12 @@ __global__ void __launch_bounds__(C::NT, 1) gemm_kernel(const __grid_constant__ 
                                bf[slot][mr][1]);
             }
             // release once every lane of the warp has finished its shared reads
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
             __syncwarp();
             if (lane == 0) mb_arrive(empty + st);
+#else
+            __syncthreads();   // the stage is read: no warp may overwrite the slot before all have finished
+#endif
         }
         const Seg sg = p.seg[pc.si];
         const int g = lane >> 2, c2 = 2 * (lane & 3);
@@ -428,6 +478,22 @@ int sm_count() {
     return v;
 }
 
+// True when the device has TMA and mbarrier transaction counts. Below compute capability 9.0 gemm_kernel stages its
+// tiles with cp.async instead and the tensor maps go unused; their first word carries the global base instead.
+bool tma_device() {
+    static std::atomic<int> v{0};
+    int c = v.load(std::memory_order_relaxed);
+    if (c == 0) {
+        int dev = 0;
+        cudaGetDevice(&dev);
+        int major = 0;
+        cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
+        c = major >= 9 ? 1 : -1;
+        v.store(c, std::memory_order_relaxed);
+    }
+    return c > 0;
+}
+
 void check(const Segment* seg, int nseg, int64_t w_cols, int64_t tokens, int64_t& rows) {
     if (nseg > kMaxSegments || w_cols % BK != 0) {
         basalt::log::error("basalt", "i8 gemm: %d segments of %lld columns", nseg, (long long) w_cols);
@@ -494,11 +560,14 @@ void launch(const Segment* seg, int nseg, int64_t w_cols, const void* act, int64
         raised[dev].store(true, std::memory_order_release);
     }
     Args p{};
-    tmap(&p.tm[0], act, tokens, w_cols, C::BT);
+    const bool tma = tma_device();   // below cc 9.0 the kernel stages with cp.async; the descriptors go unused
+    if (tma) tmap(&p.tm[0], act, tokens, w_cols, C::BT);
+    else p.tm[0].w[0] = (unsigned long long)(uintptr_t) act;   // the cp.async path's activation base
     int tiles = 0;
     for (int i = 0; i < nseg; ++i) {
         const Segment& s = seg[i];
-        tmap(&p.tm[1 + i], s.w, s.rows, w_cols, C::BR);
+        if (tma) tmap(&p.tm[1 + i], s.w, s.rows, w_cols, C::BR);
+        else p.tm[1 + i].w[0] = (unsigned long long)(uintptr_t) s.w;   // the cp.async path's weight base
         p.seg[i] = {s.scales ? s.scales : plane_scales(const_cast<void*>(s.w), s.rows, w_cols), s.dst, s.ld_dst, (int) s.rows,
                     tiles, nullptr, p.part_ld};
         tiles += (int) ((s.rows + C::BR - 1) / C::BR);

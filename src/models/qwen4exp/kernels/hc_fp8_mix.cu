@@ -36,6 +36,26 @@ using namespace fp8_tma;
 using Bf = __nv_bfloat16;
 using Pair = __nv_bfloat162;
 
+// The current device has TMA and the block-scaled mma (compute capability 9.0 and up), per device. The encoded
+// route's down_small kernel is TMA-only; below 9.0 hc_fp8_mix_read refuses those reads and the callers' fallback
+// carries them (the stream route of <= 4 tokens has no TMA and always runs).
+bool tma_device() {
+    static std::atomic<signed char> known[64];   // per device: 0 unknown, 1 no, 2 yes
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { (void) cudaGetLastError(); return true; }
+    signed char k = known[dev].load(std::memory_order_acquire);
+    if (k == 0) {
+        int major = 0;
+        if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) {
+            (void) cudaGetLastError();
+            return true;
+        }
+        k = major >= 9 ? 2 : 1;
+        known[dev].store(k, std::memory_order_release);
+    }
+    return k == 2;
+}
+
 template <int Width, int Rank>
 struct Geometry {
     static constexpr int kWidth = Width, kRank = Rank, kStreams = 4;
@@ -959,6 +979,8 @@ bool hc_fp8_mix_read(const HcFusedArgs& a, void* stream_) {
     const Scratch s = scratch();
     if (a.T <= kStreamColumns)
         launch_stream(r, mode, s, stream);
+    else if (!tma_device())
+        return false;   // the encoded route's down_small kernel is TMA-only; the callers report the refusal
     else
         launch_encoded(r, mode, s, stream);
     if (a.xq != nullptr) native_quantize_q8_1(a.mixed, a.xq, a.n_embd, a.T, stream);
