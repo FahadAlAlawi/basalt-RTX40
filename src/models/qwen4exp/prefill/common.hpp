@@ -70,6 +70,13 @@ inline int ring_slots(size_t T) {
     const bool deep = (int64_t) T >= kDeepRingTokens && !fused_ring();
     return std::min(g_ring_depth, deep ? kPrefillRingDeep : kPrefillRing);
 }
+// ring_slots with the floor moe_bufs keeps: the LAST chunk of a layout carved above stream_all_min() can be a
+// below-min chunk, which stages through STAGE + 2*ahead_slots slots - deeper than the streamed ring - so the
+// ring keeps that depth too (otherwise the tail chunk would overrun the streamed ring).
+inline int ring_slots_layout(size_t T) {
+    const int slots = ring_slots(T);
+    return (int64_t) T >= stream_all_min() ? std::max(slots, ring_slots((size_t) (stream_all_min() - 1))) : slots;
+}
 // Dequantized-expert ring (FP16 gate/up + down). Two batches deep: the dequantizer makes the next batch on its own
 // stream while the GEMMs of the one before still read theirs, so a slot is never written while it is being read.
 constexpr int DQ = 8;
