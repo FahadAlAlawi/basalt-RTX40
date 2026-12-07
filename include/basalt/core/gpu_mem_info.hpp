@@ -53,25 +53,18 @@ inline bool nvml_device_memory(size_t& free_bytes, size_t& total_bytes) {
 /// used: right after a large download or file read it reports little free while most of the memory is available, and
 /// every plan refuses. Its allocations take page cache back on demand, so MemAvailable is what a plan can spend.
 ///
-/// A discrete card whose driver pages device memory out to system memory reports a per-process runtime budget rather
-/// than the card's own free memory: it can underreport an idle card by the fallback reserve and overreport when other
-/// processes already hold VRAM. NVML reports the card's own free memory, so that reading, at most the total, is what a
-/// plan can spend; without NVML, and everywhere else, the card is reported as the runtime reports it.
+/// A discrete card whose driver pages device memory out to system memory is still reported as the runtime reports it.
+/// Upstream's NVML reading for such a driver (04702735) is deliberately not taken here: on a WDDM desktop the
+/// NVML-minus-runtime gap IS the fallback reserve - an allocation in it succeeds but pages - so a plan that spends it
+/// under-spills the experts by exactly the gap and then fails its own pool check once the card is truly full. The
+/// models keep the driver's room beside the plan (`driver_floor`, --vram-reserve-mib); the card's spendable bytes are
+/// the runtime's.
 ///
 /// An integrated GPU with a carve-out of its own, which the OS does not see, has its size in NVML: cudaMemGetInfo adds
 /// a shared segment of the OS's RAM to it and leaves out what the virtual memory API maps, so each figure is at most NVML's.
 inline cudaError_t gpu_mem_info(size_t* free_bytes, size_t* total_bytes) {
     const cudaError_t e = cudaMemGetInfo(free_bytes, total_bytes);
-    if (e != cudaSuccess) return e;
-    if (!current_device_integrated()) {
-        if (basalt::platform::gpu_memory_pages()) {
-            size_t nvml_free = 0, nvml_total = 0;
-            if (nvml_device_memory(nvml_free, nvml_total)) {
-                *free_bytes = std::min(nvml_free, *total_bytes);
-            }
-        }
-        return e;
-    }
+    if (e != cudaSuccess || !current_device_integrated()) return e;
     size_t own_free = 0, own_total = 0;
     if (nvml_device_memory(own_free, own_total)) {
         *total_bytes = std::min(*total_bytes, own_total);
