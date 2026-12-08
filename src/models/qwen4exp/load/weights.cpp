@@ -1,7 +1,6 @@
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
-#include "../cli/loop_adapter.hpp"
 #include "context.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -55,13 +54,15 @@ int weights(Context& context) {
                                               basalt::core::MtpDrafter::draft_geometry(basalt::core::MtpFiles::from(srcs), g),
                                               mtp_bytes, err));
     uint64_t df_bytes = 0;
-    if (planned && o.dflash2 && o.spec >= 2) {
+    if (planned && !o.dflash2.empty() && o.spec >= 2) {
         basalt::core::Dflash2Config dc;
         if (!basalt::core::Dflash2Config::from_meta(context.model_file->meta(), g, srcs.dflash2.bytes, dc, err)) {
             basalt::log::error("basalt generate", "%s", err.c_str());
             return 1;
         }
-        df_bytes = basalt::core::Dflash2Drafter::plan_bytes(dc, g, std::max(o.batch, 1), srcs.dflash2.bytes, head_bytes);
+        df_bytes = basalt::core::Dflash2Drafter::plan_bytes(dc, g, std::max(o.batch, 1),
+                                                            basalt::models::qwen4exp::window_rows(o), srcs.dflash2.bytes,
+                                                            head_bytes);
     }
     if (planned) {
         // a layer split loads each stage's layers (the dense bytes partition) and the drafter's own copy of the head
@@ -199,13 +200,6 @@ int weights(Context& context) {
         std::string ce;
         if (!cli::load_control_vectors(o, g, cvec_summary, ce)) {
             basalt::log::error("basalt generate", "control vector: %s", ce.c_str());
-            return 2;
-        }
-    }
-    if (!o.loop_path.empty()) {
-        std::string le;
-        if (!cli::load_loop_adapter(o, g, le)) {
-            basalt::log::error("basalt generate", "loop adapter: %s", le.c_str());
             return 2;
         }
     }

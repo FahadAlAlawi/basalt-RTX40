@@ -84,22 +84,13 @@ struct DraftCumAdapt {
     }
     /// A window in which `e` drafts were expected accepted and `acc` were.
     void observe_expected(double e, int acc) {
-        constexpr double kDecay = 0.97, kRlo = 0.9, kRhi = 1.1, kRmin = 0.6;
+        constexpr double kDecay = 0.97, kRlo = 0.9, kRhi = 1.1;
         const float kLo = 0.25f * draft_cum_scale() * (float) exp_flag("cum_scale", 1.0);
-        const float kHi = std::fmin(0.85f, 0.55f * draft_cum_scale());
         obs = obs * kDecay + (double) acc;
         exp = exp * kDecay + e;
         if (exp < 0.5) return;
-        const double ratio = obs / exp;
-        if (ratio >= kRlo) {
-            const double t = std::fmin((ratio - kRlo) / (kRhi - kRlo), 1.0);
-            cur = base + (float) t * (std::fmin(kLo, base) - base);
-        } else if (exp >= 1.5) {
-            const double t = std::fmin((kRlo - ratio) / (kRlo - kRmin), 1.0);
-            cur = base + (float) t * (std::fmax(kHi, base) - base);
-        } else {
-            cur = base;
-        }
+        const double t = std::fmin(std::fmax((obs / exp - kRlo) / (kRhi - kRlo), 0.0), 1.0);
+        cur = base + (float) t * (std::fmin(kLo, base) - base);
     }
 };
 

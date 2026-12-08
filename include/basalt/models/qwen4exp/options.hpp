@@ -8,7 +8,6 @@
 namespace basalt::models::qwen4exp {
 
 struct Options : CommonOptions {
-    Options() { ple_io = "auto"; }   // the n-gram table in RAM when it fits after the experts are placed, else direct
     /// The forms the pack's weights are in, from its sections (qfn_run): the prompt path's readers and buffers follow them.
     bool native_dense = false;   ///< the dense projections are native GGUF blocks (no int8 copy)
     bool hc_bf16 = false;        ///< the hyper-connection matrices are BF16 (no int8 or FP8 copy)
@@ -19,6 +18,9 @@ struct Options : CommonOptions {
     /// The VRAM the start's batch-window graphs may take (QfnEngine::warm_batch_graphs), decided with window_rows from what
     /// is left once every expert and the slots' context are placed; 0: none captured at the start.
     int64_t window_graph_bytes = 0;
+    /// The VRAM the start's plan left free beside the reserve for what the first requests allocate (cache_size); 0 when
+    /// the expert cache's size was given.
+    int64_t first_request_bytes = 0;
     int64_t ple_row_cache = 1 << 20;   ///< bounded row cache (rows of 90 B); 0 disables
     int ple_inflight = 256;   // the prompt path reads a chunk's rows at once, so the SSD stays busy
     double ple_delay_us = 0;           ///< fault injection: every row read completes no earlier than this
@@ -94,9 +96,8 @@ struct Options : CommonOptions {
     int spec_corrupt = 0;         // --spec-corrupt N > 0 replaces every Nth draft with a wrong token
     /// Names the model's draft layer when it has one (the file); empty means no drafter.
     std::string mtp;
-    /// Drafter selection: auto (prefer dflash2 when present on single GPU, else mtp), dflash2, or mtp.
-    std::string drafter = "auto";
-    bool dflash2 = false;
+    std::string dflash2;          ///< the pack whose `dflash2` section is the drafter (set instead of `mtp`)
+    std::string drafter;          ///< --drafter: mtp or dflash2 (empty: the block drafter when the pack has one and runs on one card)
     int64_t mtp_window = 32768;   ///< the draft layer attends to the last N cells (0 = every cell)
     /// The finite draft window with the prompt split's 64-cell slack; zero when there is no finite window.
     int64_t prompt_split_finite_draft_rows() const {
@@ -124,6 +125,7 @@ struct Options : CommonOptions {
     /// The most experts one adaptive round swaps into the main card's tier; a saturated pipeline (see `kSatBoost`) may
     /// swap `kSatBoost` times as many.
     int adapt_swaps = 96;
+    bool adapt_swaps_given = false;   // --adapt-swaps on the command line
     /// --serve: a text part of the prompt of at most N tokens (a chat message, the assistant header, a short tool
     /// result) goes through the verify windows, S tokens at a time, instead of the batched prompt path (0 = always
     /// the batched path)
@@ -139,12 +141,6 @@ struct Options : CommonOptions {
     int cvec_single = -1;                  ///< --cvec-dir single:L (project mode): layer L's direction everywhere
     /// --serve: also keep a checkpoint every N freshly read prompt tokens (0 = only at the last turn boundary)
     int64_t prompt_cache_every = 16384;
-    /// Opt-in looped core adapter directory or safetensors file (`Looped-Qwen4-35B-A3B`). Empty = disabled.
-    std::string loop_path;
-    int loop_depth = 0;                    ///< --loop-depth N (0 = adapter default num_passes)
-    float loopcd_omega = 0.0f;             ///< --loopcd-omega F (0.0 = off)
-    std::string loopcd_ref = "first";      ///< --loopcd-ref first|penult
-    float loopcd_outlier_thresh = 8.0f;    ///< --loopcd-outlier-thresh F (0 = off)
 };
 
 /// The verifier's window rows (Options::window_rows once decided).

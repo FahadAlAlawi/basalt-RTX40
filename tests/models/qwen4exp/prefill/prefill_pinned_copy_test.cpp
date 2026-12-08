@@ -25,7 +25,6 @@ struct Routing {
             [&] {
                 calls += 'W';
                 if (ready_after_wait) ready = entry.l;
-                return true;
             },
             [&] {
                 calls += 'R';

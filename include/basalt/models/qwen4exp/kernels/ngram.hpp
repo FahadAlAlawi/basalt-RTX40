@@ -28,27 +28,29 @@
 #include <cstdint>
 #include <string>
 
+namespace basalt::core {
+class LoadPlan;
+}
+
 namespace basalt::kernels {
 
-// ---- geometry, defaults for Flash-Next (2560/160); runtime getters track the loaded model (e.g. 2048/128) ----
-inline constexpr int NG_N_EMBD = 2560;          // Flash-Next default n_embd
-inline constexpr int PLE_HEAD_DIM = 160;        // Flash-Next default embedding_length_per_layer_input
+// ---- geometry, every value confirmed against Flash-Next's artifact.  Another model's widths are its own: the table's row
+// width is n_embd / 16 (the table's ne0, PleTable::head_dim), the block's widths the active shape's (ple_n_embd).
+inline constexpr int NG_N_EMBD = 2560;          // Flash-Next's n_embd
+inline constexpr int PLE_HEAD_DIM = 160;        // Flash-Next's qwen4exp.embedding_length_per_layer_input, the widest row read
 inline constexpr int NGRAM_SIZE = 3;            // qwen4exp.ple.ngram_size
 inline constexpr int HEADS_PER_NGRAM = 8;       // qwen4exp.ple.heads_per_ngram
 inline constexpr int PLE_N_HEADS = (NGRAM_SIZE - 1) * HEADS_PER_NGRAM;   // 16
 inline constexpr int PLE_CONV_KERNEL = 4;       // qwen4exp.ple.conv_kernel
 inline constexpr int32_t PLE_EOS_TOKEN_ID = 248044;
 inline constexpr int NG_HC = 4;                 // hyper_connection.count
-inline constexpr int NG_HC_DIM = NG_HC * NG_N_EMBD;                      // 10240 (Flash-Next default)
+inline constexpr int NG_HC_DIM = NG_HC * NG_N_EMBD;                      // 10240
+/// The loaded model's widths for the PLE block (the active shape's hidden size; a PLE pack's table rows are a sixteenth of it).
+inline int ple_n_embd() { return models::qwen4exp::active_shape().embd; }
+inline int ple_hc_dim() { return NG_HC * ple_n_embd(); }
 inline constexpr int NG_HIST = (PLE_CONV_KERNEL - 1) * NGRAM_SIZE;       // 9
 inline constexpr int32_t TOKEN_NULL = -1;       // LLAMA_TOKEN_NULL
 inline constexpr float NG_RMS_EPS = 1e-6f;
-
-/// Active PLE geometry for the loaded qwen4exp model (defaults to 2560 / 160).
-int ple_n_embd();
-int ple_head_dim();
-int ple_hc_dim();
-void ple_set_geometry(int n_embd, int head_dim);
 
 // The table: [160, 320001536] IQ4_NL.  ne0 = 160 is the FAST axis, so one row is 160 contiguous elements =
 // 5 blocks of 32 at 18 bytes = 90 bytes.  The head-slowest flatten then makes 16 rows exactly n_embd = 2560.
@@ -85,8 +87,6 @@ PleConsts ple_artifact_consts();
 /// `ple.eos_token_id` when it names one),
 /// which are the n-gram hash of that model: another config hashes into another table. Empty string on success.
 std::string ple_consts_from_meta(const GgufFile& g, PleConsts& out);
-/// Read PLE hash constants from a GGUF file (falls back to ple_artifact_consts() when keys are absent).
-PleConsts ple_consts_from_gguf(const std::string& gguf_path);
 
 /// `mixed_n = (ctx[0]*m[0]) ^ (ctx[1]*m[1]) ^ ... ^ (ctx[n-1]*m[n-1])` in uint64.
 ///
@@ -118,7 +118,7 @@ int iq4nl_code(int code);
 ///     y[j + QK4_NL/2] = d * kvalues[qs[j] >> 4];
 /// so byte j carries elements j and j+16 - NOT 2j and 2j+1, which is the natural reading and which produces
 /// a perfectly plausible embedding of the wrong 160 values.
-void iq4nl_dequant_row(const uint8_t* row, float* out, int head_dim = PLE_HEAD_DIM);
+void iq4nl_dequant_row(const uint8_t* row, float* out160, int hd = PLE_HEAD_DIM);
 
 /// One EXL3 n-gram row (ExLlamaV3's exl3_ngram_trellis) -> 160 floats.  The row is 1 + 10 K little-endian uint16:
 /// an fp16 scale, then a tail-biting ring of 160 steps of K bits, step i in stream bits [i K, (i + 1) K), least
@@ -140,10 +140,13 @@ struct PleIoOptions {
     PleIo mode = PleIo::Direct;
     uint32_t max_inflight = 256;     ///< outstanding SSD reads (decode needs 16; a prompt chunk saturates the SSD at 256)
     uint64_t cache_rows = 1u << 20;  ///< bounded row cache: 1,048,576 rows x 90 B ~ 95 MB; 0 disables
-    /// Mmap mode only (`--ple-io ram`): lock the whole mapped table in RAM at open, so no SSD read ever sits on
-    /// the prompt or token path. Needs RAM for the full table. Locked through the platform helper (`mlock` on
-    /// Linux, the working-set minimum plus `VirtualLock` on Windows); `locked()` reports the outcome.
+    /// Mmap mode only (`--ple-io ram`): the whole table in RAM, held in physical memory from the open on
+    /// (core::RamTable), so no SSD read ever sits on the prompt or token path. Needs RAM for the full table;
+    /// `locked()` reports whether it is held.
     bool lock = false;
+    /// With `lock`: the start's plan, whose one pass then reads the table's bytes as a part of its total (rows read
+    /// as zeros until it has run). None: open() reads them with a pass of its own.
+    core::LoadPlan* reads = nullptr;
     /// Direct mode: keep the SSD awake while rows are asked for - one page of the table
     /// after this long without a read (0 = off), until `keepalive_window_s` after the last request for rows
     /// (see PleReader::set_keepalive).
@@ -153,6 +156,14 @@ struct PleIoOptions {
     /// the artifact's.
     PleConsts consts = ple_artifact_consts();
 };
+
+#ifdef BASALT_PLE_CAPTURE_SEAM
+/// Test seam — set only by tests, never by the engine (off by default): a PLE gather helper sleeps this long
+/// after capturing a generation and before its first chunk claim, widening the window in which a capture can
+/// overlap the next gather.  0 disables it.  The declaration exists only when BASALT_PLE_CAPTURE_SEAM is
+/// defined: the gather-pool test compiles ngram.cpp with it, the shipping build without.
+void ple_gather_set_capture_delay_us(double us);
+#endif
 
 /// The PLE table.  Held by pointer-to-impl so this header does not drag the file reader and the I/O ring into every
 /// translation unit that wants the hash.
@@ -223,6 +234,8 @@ public:
     bool is_open() const;
     /// True when `PleIoOptions::lock` was asked for and the whole table was locked (false: pages only pre-touched).
     bool locked() const;
+    /// True when the table is staged in an anonymous RAM region (`--ple-io ram`'s backing), locked or not.
+    bool ram_staged() const;
     uint64_t rows() const;
     /// Values per row (the table's ne0: n_embd / 16, 160 for Flash-Next); a gathered token is 16 rows of it.
     int head_dim() const;
@@ -245,12 +258,6 @@ public:
     PleIo mode() const;
     /// The table as host memory a device gather can read: false in Direct mode, or for a format with no device decode.
     bool host_view(PleHostView& v) const;
-    /// The table's bytes (rows x row bytes).
-    uint64_t table_bytes() const;
-    /// Direct mode, with no read in flight: moves the table into RAM as `--ple-io ram` opens it (Mmap mode, locked).
-    /// The table is staged beside the direct reader; false with `err` when staging fails, the table then reading
-    /// direct as before.  `source`: the file the rows are staged from, for tests (empty: the table's own file).
-    bool lock_in_ram(std::string& err, const std::string& source = "");
 
 private:
     struct Impl;

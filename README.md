@@ -6,8 +6,10 @@
 **Basalt-RTX40** is an independent NVIDIA Ada Lovelace (`sm_89`) adaptation of [Basalt](https://github.com/jesdga95/basalt), bringing high-performance local LLM inference to GeForce RTX 40-Series desktop and laptop GPUs.
 Run advanced AI models directly on your own hardware with optimized GPU execution, speculative decoding, efficient memory management, and OpenAI-compatible and Anthropic-compatible APIs.
 
-> **Release status: use v0.3.3.** The v0.3.4 release has been withdrawn because of a decoding-quality regression.
-> Download [Basalt-RTX40 v0.3.3](https://github.com/FahadAlAlawi/basalt-RTX40/releases/tag/Basalt-RTX40-v0.3.3) and replace any v0.3.4 install with it. A corrected build will ship as v0.3.5.
+> **Release status: use v0.3.5.** v0.3.4 was withdrawn because of a decoding-quality regression and is not
+> recommended. v0.3.5 is a rebuild from the v0.3.3 source with upstream's v0.7.x work merged in - see the
+> [v0.3.5 release](https://github.com/FahadAlAlawi/basalt-RTX40/releases/tag/Basalt-RTX40-v0.3.5). If you
+> installed v0.3.4, replace it with v0.3.5.
 
 <p align="center">
   <img src="docs/img/Qwen4_max-running1.png" alt="Qwen4 running a single AI agent" width="800" />
@@ -50,22 +52,29 @@ This approach allows larger models to run across available hardware resources ra
 Actual performance depends on memory bandwidth, PCIe transfer speeds, storage performance, model architecture, quantization, and context length.
 
 ## Performance
-Measured on an **NVIDIA GeForce RTX 4080 (16 GB VRAM)** with **64 GB system RAM**.
+Measured on an **NVIDIA GeForce RTX 4080 (16 GB VRAM)** with **64 GB system RAM**, v0.3.5, with
+`basalt-bench` (cold, no prompt cache).
 
 | Model | Prefill (PP) | Generation (TG) |
 |:--|--:|--:|
-| Gemma 4 26B A4B | 1,988 tokens/s | 292 tokens/s |
-| Inkling 2 Mini | 4,586 tokens/s | 247 tokens/s |
-| Qwen3.8-Flash-Next UD-IQ3_XXS | 3,869 tokens/s | 95 tokens/s |
-| Swift Qwen3.8-Flash-Next IQ3_S | 4,460 tokens/s | 93 tokens/s |
-| DeepSeek V4.1 Flash IQ2_XXS | 729 tokens/s | 20 tokens/s |
-| Qwen4-35B-A3B | 8,333 tokens/s | 249 tokens/s |
+| Gemma 4 26B A4B | 1,970 tokens/s | 291 tokens/s |
+| Inkling 2 Mini | 4,756 tokens/s | 362 tokens/s |
+| Qwen3.8-Flash-Next UD-IQ3_XXS | 2,705 tokens/s | 164 tokens/s |
+| Swift Qwen3.8-Flash-Next IQ3_S | 2,789 tokens/s | 164 tokens/s |
+| DeepSeek V4.1 Flash IQ2_XXS | 176 tokens/s * | 14 tokens/s * |
+| Qwen4-35B-A3B | 8,915 tokens/s | 277 tokens/s |
 
 **Benchmark notes:**
 - Prefill results cover real 8K, 16K, and 32K prompt workloads.
 - Generation results cover conversational, structured, and prose workloads.
 - The highest Prefill and Generation results are reported independently; they do not represent simultaneous throughput.
 - Results vary depending on model quantization, context length, memory configuration, and workload.
+- Per-model results against v0.3.3, with the measurement protocol, are in the
+  [v0.3.5 release notes](https://github.com/FahadAlAlawi/basalt-RTX40/releases/tag/Basalt-RTX40-v0.3.5).
+- \* DeepSeek V4.1 Flash: 8K prefill and one conversational generation only. The model loads and runs
+  normally, but the full benchmark matrix cannot complete on a 64 GB machine - the pack is 258 GB and the
+  engine's RAM guard stops the run rather than starve Windows. Its throughput row is a single cold arm, not
+  a comparable maximum.
 
 ### Qwen4-35B-A3B on RTX 4080
 A **45.4 GB NVFP4 model pack** can run end-to-end on an RTX 4080 by combining GPU VRAM and system memory.

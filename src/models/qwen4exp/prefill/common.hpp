@@ -18,10 +18,10 @@ constexpr float EPS = 1e-6f;
 // The active shape's widths (models/qwen4exp/shape.hpp) and the pack's expert counts, which the prompt path reads at run time:
 // `sync_dims` copies them in at each entry (init, bytes_needed, layout_fits), before anything here is read.
 struct Dims {
-    int64_t N, D, C, ZV, HV, FF, NH, IDXD, IDXQ, SFF, LR, K, NE, QDIM;   // SFF: the gated MLP besides the experts (the shared expert's width, a dense model's)
+    int64_t N, D, C, ZV, HV, FF, NH, IDXD, IDXQ, SFF, LR, K, NE;   // SFF: the gated MLP besides the experts (the shared expert's width, a dense model's)
     constexpr explicit Dims(const basalt::models::qwen4exp::Shape& s)
         : N(s.embd), D(4 * s.embd), C(s.conv()), ZV(s.value()), HV(s.gdn_v), FF(s.ff), NH(s.heads), IDXD(s.idx_dim), IDXQ(s.idx_q()), SFF(s.ff),
-          LR(s.lr), K(10), NE(512), QDIM(s.heads * s.embd / s.heads) {}
+          LR(s.lr), K(10), NE(512) {}
 };
 inline Dims g_dims{basalt::models::qwen4exp::kFlash};
 inline void sync_dims(const core::ModelGeometry& g) {
@@ -30,11 +30,10 @@ inline void sync_dims(const core::ModelGeometry& g) {
     g_dims.SFF = g.ffn_width();
     g_dims.K = g.n_expert_used;       // experts the router picks per token (0: a dense model)
     g_dims.NE = g.n_expert;
-    g_dims.QDIM = g.n_head * g.head_dim;
 }
 inline const int64_t &N = g_dims.N, &D = g_dims.D, &C = g_dims.C, &ZV = g_dims.ZV, &HV = g_dims.HV, &FF = g_dims.FF,
                      &NH = g_dims.NH, &IDXD = g_dims.IDXD, &IDXQ = g_dims.IDXQ, &SFF = g_dims.SFF, &LR = g_dims.LR, &K = g_dims.K,
-                     &NE = g_dims.NE, &QDIM = g_dims.QDIM;
+                     &NE = g_dims.NE;
 constexpr int64_t HC = 4;
 // staging holds the largest blob of the pack (a native pack's blobs differ per layer)
 inline int64_t MAXBLOB() { return (int64_t) basalt::kernels::cpu::expert_layout().max_blob; }
@@ -66,16 +65,8 @@ bool fused_ring();
 // (a prompt peer's streamed share and the fused kernels' batches follow the ring's size: those keep 256)
 inline int ring_slots(size_t T) {
     if ((int64_t) T < stream_all_min()) return std::min(g_ring_depth, STAGE + 2 * ahead_slots(T));
-    if ((int64_t) T < 8192) return std::min(g_ring_depth, 128);
     const bool deep = (int64_t) T >= kDeepRingTokens && !fused_ring();
     return std::min(g_ring_depth, deep ? kPrefillRingDeep : kPrefillRing);
-}
-// ring_slots with the floor moe_bufs keeps: the LAST chunk of a layout carved above stream_all_min() can be a
-// below-min chunk, which stages through STAGE + 2*ahead_slots slots - deeper than the streamed ring - so the
-// ring keeps that depth too (otherwise the tail chunk would overrun the streamed ring).
-inline int ring_slots_layout(size_t T) {
-    const int slots = ring_slots(T);
-    return (int64_t) T >= stream_all_min() ? std::max(slots, ring_slots((size_t) (stream_all_min() - 1))) : slots;
 }
 // Dequantized-expert ring (FP16 gate/up + down). Two batches deep: the dequantizer makes the next batch on its own
 // stream while the GEMMs of the one before still read theirs, so a slot is never written while it is being read.
@@ -103,8 +94,6 @@ struct DenseOut {
 bool dense_proj(Gemm& gm, bool native, const core::LayerView& v, const uint16_t* X, int64_t T,
                 std::initializer_list<DenseOut> outs, std::string& err,
                 prefill::i8::Epilogue epi = prefill::i8::Epilogue::Store);
-bool native_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, int64_t T, const std::string& name,
-                 std::string& err, int64_t ld = 0);
 bool bf16_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, int64_t T, const std::string& name,
                std::string& err, int64_t ld = 0);
 extern double g_pinned_share;

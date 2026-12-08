@@ -770,7 +770,7 @@ __device__ __forceinline__ void tail_scale(float (&s)[NC], float sc) {
 
 // The formats of each role, one list each so a type cannot be in one switch and missing from another.  Every
 // entry is a kernel template for each CUDA architecture of the build, hence two lists rather than one.
-#define GU_FMTS(X) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(10) X(11) X(12) X(13) X(14) X(6) X(8) X(39) X(40) X(46)
+#define GU_FMTS(X) X(16) X(17) X(18) X(19) X(21) X(22) X(23) X(29) X(42) X(10) X(11) X(12) X(13) X(14) X(6) X(8) X(39) X(40) X(46)
 #define D_FMTS(X) X(10) X(11) X(12) X(13) X(14) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(7) X(6) X(8) X(39) X(40) X(46)
 #define MMVQ_FMTS(X) X(16) X(17) X(18) X(19) X(20) X(21) X(22) X(23) X(29) X(42) X(10) X(11) X(12) X(13) X(7) X(6) X(8) X(39) X(40) X(46)
 
@@ -3133,7 +3133,7 @@ __global__ void dequant_gu_kernel(int ty, int ty_u, const void* __restrict__ gat
 }
 
 // the types dq_dispatch dequantizes; every host entry point accepts them for every role, and a down-only format
-// (e.g. Q5_1) is refused as gate/up by native_expert_supported's gu_qk, not here
+// (e.g. IQ4_NL, Q5_1) is refused as gate/up by native_expert_supported's gu_qk, not here
 bool is_iq(int t) {
     return t == 16 || t == 17 || t == 18 || t == 20 || t == 21 || t == 19 || t == 22 || t == 23 || t == 29 || t == 42 || t == 10 || t == 11 ||
            t == 12 || t == 13 || t == 14 || t == 7 || t == 6 || t == 8 || t == 39 || t == 40 || t == 46;
@@ -3337,57 +3337,6 @@ void launch_gu(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, con
         }
         native_gu_multi_kernel<TG><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
     } else native_gu_multi_kernel<TG><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
-}
-
-// Computes either gate (IsUp=false, at +0 with L.gu_row) or up (IsUp=true, at +L.up_off with L.up_row) for mixed layers.
-template<int T, bool IsUp>
-__global__ void __launch_bounds__(256) native_gu_half_kernel(const unsigned long long* __restrict__ grp_ptr,
-                                                              const int32_t* __restrict__ grp_start,
-                                                              const int32_t* __restrict__ n_groups,
-                                                              const int32_t* __restrict__ ent_tok,
-                                                              const block_q8_1* __restrict__ xq, NativeExpertLayout L,
-                                                              float* __restrict__ dst) {
-    const int ng = *n_groups;
-    if (blockIdx.y >= ng) return;
-    __shared__ alignas(16) uint32_t s_grid_buf[IqGridWords<T, kStageIqGrid<T>>::value];
-    const uint32_t* s_grid = stage_iq_grid<T, kStageIqGrid<T>>(s_grid_buf, threadIdx.x, 256);
-    const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
-    const int r = blockIdx.x * GU_ROWS + warp;
-    if (r >= L.n_ff) return;
-    const size_t row_bytes = IsUp ? L.up_row : L.gu_row;
-    const size_t w_off = (IsUp ? L.up_off : 0) + (size_t) r * row_bytes;
-    const int nb = (int) (L.n_embd / Fmt<T>::qk), xb = (int) (L.n_embd / 32);
-    for (int g = blockIdx.y; g < ng; g += gridDim.y) {
-        const uint8_t* wr = (const uint8_t*) grp_ptr[g] + w_off;
-        const int e0 = grp_start[g], e1 = grp_start[g + 1];
-        [[maybe_unused]] const float sc = expert_out_scale<T>(grp_ptr[g], L, IsUp ? 1 : 0);
-        for (int e = e0; e < e1; e += GRP_NC) {
-            const int n = min(GRP_NC, e1 - e);
-            if (n == 1) {
-                const int off1[1] = { ent_tok[e] * xb };
-                float s1[1];
-                row_dot_multi<T, 1, true, kStageIqGrid<T>>(wr, xq, off1, 1, nb, lane, s1, s_grid);
-                tail_scale<T>(s1, sc);
-                if (lane == 0) dst[(size_t) e * L.n_ff + r] = s1[0];
-            } else if (n == 2) {
-                const int off2[2] = { ent_tok[e] * xb, ent_tok[e + 1] * xb };
-                float s2[2];
-                row_dot_multi<T, 2, true, kStageIqGrid<T>>(wr, xq, off2, 2, nb, lane, s2, s_grid);
-                tail_scale<T>(s2, sc);
-                if (lane < 2) dst[(size_t) (e + lane) * L.n_ff + r] = s2[lane];
-            } else {
-                int off[GRP_NC];
-#pragma unroll
-                for (int c = 0; c < GRP_NC; ++c) off[c] = ent_tok[e + min(c, n - 1)] * xb;
-                float s[GRP_NC];
-                row_dot_multi<T, GRP_NC, false, kStageIqGrid<T>>(wr, xq, off, n, nb, lane, s, s_grid);
-                tail_scale<T>(s, sc);
-#pragma unroll
-                for (int c = 0; c < GRP_NC; ++c)
-                    if (c < n && lane == c) dst[(size_t) (e + c) * L.n_ff + r] = s[c];
-            }
-        }
-    }
 }
 
 // The rows native_down_sub8_kernel takes: kDownSub8Calls calls of a split format that native_down_multi_kernel runs
@@ -3675,15 +3624,23 @@ void native_expert_act_rows(const cpu::NativeFmt& f, const float* x, int64_t row
 
 bool native_expert_supported(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, int up_type) noexcept {
     const int qg = gu_qk(gu_type), qd = d_qk(d_type);
-    const int qu = (up_type < 0 || up_type == gu_type) ? qg : gu_qk(up_type);
-    const bool mix = up_type < 0 || up_type == gu_type || (qu > 0 && is_iq(up_type) && n_embd % qu == 0);
+    bool mix = up_type < 0 || up_type == gu_type;
+    switch (gu_type * 100 + up_type) {
+#define MIX_OK(TG, TU) case TG * 100 + TU: mix = true; break;
+        GU_MIX(MIX_OK)
+#undef MIX_OK
+        default: break;
+    }
     return mix && qg > 0 && qd > 0 && is_iq(gu_type) && is_iq(d_type) && n_embd % qg == 0 && n_ff % qd == 0 &&
            n_embd % 256 == 0 && (n_ff * n_embd) % 256 == 0;
 }
 
+// the EXL3 / STQ-Trellis types: their own kernels, one trellis codebook per layer
+inline bool exl3_family(int type) { return cpu::exl3_supported(type) || cpu::stq_pair_supported(type); }
+
 NativeExpertLayout native_expert_layout(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, float swiglu_limit,
                                         int up_type) {
-    if (cpu::exl3_supported(gu_type)) {   // exl3_expert_supported, not native_expert_supported, covers these types
+    if (exl3_family(gu_type)) {   // exl3_expert_supported, not native_expert_supported, covers these types
         NativeExpertLayout L = exl3_expert_layout(gu_type, d_type, n_embd, n_ff);
         L.swiglu_limit = swiglu_limit;   // the grouped launcher refuses a limit
         return L;
@@ -3700,47 +3657,19 @@ NativeExpertLayout native_expert_layout(int gu_type, int d_type, int64_t n_embd,
     L.d_row = iq_row_bytes(d_type, down_k(d_type, n_ff));
     L.up_off = (size_t) n_ff * L.gu_row;
     L.down_off = L.up_off + (size_t) n_ff * L.up_row;
-    L.bytes = L.down_off + (size_t) n_embd * L.d_row + ((gu_type == 40 || d_type == 40) ? kNvfp4Tail : 0);   // NVFP4's scale tail
+    L.bytes = L.down_off + (size_t) n_embd * L.d_row + (gu_type == 40 ? kNvfp4Tail : 0);   // NVFP4's scale tail
     return L;
 }
 
-namespace {
-uint64_t iq_block_bytes(int t) noexcept {
-    switch (t) {
-        case 16: return sizeof(block_iq2_xxs);
-        case 17: return sizeof(block_iq2_xs);
-        case 18: return sizeof(block_iq3_xxs);
-        case 19: return sizeof(block_iq1_s);
-        case 20: return sizeof(block_iq4_nl);
-        case 21: return sizeof(block_iq3_s);
-        case 22: return sizeof(block_iq2_s);
-        case 23: return sizeof(block_iq4_xs);
-        case 29: return sizeof(block_iq1_m);
-        case 10: return sizeof(block_q2_K);
-        case 11: return sizeof(block_q3_K);
-        case 12: return sizeof(block_q4_K);
-        case 13: return sizeof(block_q5_K);
-        case 14: return sizeof(block_q6_K);
-        case 6:  return sizeof(block_q5_0);
-        case 7:  return sizeof(block_q5_1);
-        case 8:  return sizeof(block_q8_0);
-        case 39: return sizeof(block_mxfp4);
-        case 40: return sizeof(block_nvfp4);
-        case 42: return sizeof(block_q2_0);
-        case 46: return sizeof(block_mxfp8);
-        default: return 1;
+uint64_t native_expert_stride(int type, uint64_t blob) {
+    const uint64_t block = type == 8 ? 34 : type == 40 ? 36 : type == 46 ? 132 : 1;   // Q8_0, NVFP4, MXFP8
+    uint64_t a = block, b = 16;
+    while (b) {
+        const uint64_t t = a % b;
+        a = b;
+        b = t;
     }
-}
-uint64_t lcm_u64(uint64_t a, uint64_t b) noexcept {
-    uint64_t x = a, y = b;
-    while (y) { const uint64_t t = x % y; x = y; y = t; }
-    return x ? (a / x * b) : a;
-}
-}  // namespace
-
-uint64_t native_expert_stride(int type, uint64_t blob, int d_type) {
-    uint64_t unit = lcm_u64(iq_block_bytes(type), 16);
-    if (d_type >= 0 && d_type != type) unit = lcm_u64(unit, iq_block_bytes(d_type));
+    const uint64_t unit = block / a * 16;
     return (blob + unit - 1) / unit * unit;
 }
 
@@ -3751,7 +3680,7 @@ size_t native_expert_scratch_bytes(int64_t cap, int64_t n_ff) {
 }
 
 size_t native_expert_scratch_bytes(const NativeExpertLayout& L, int64_t cap) {
-    if (cpu::exl3_supported(L.gu_type)) return exl3_expert_scratch_bytes(cap, L.n_embd, L.n_ff);
+    if (exl3_family(L.gu_type)) return exl3_expert_scratch_bytes(cap, L.n_embd, L.n_ff);
     return native_expert_scratch_bytes(cap, L.n_ff);
 }
 
@@ -3850,7 +3779,7 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
                   int64_t grid_groups, [[maybe_unused]] float limit) {
     constexpr bool CLAMP = ACT == Act::Clamp;
     if (cap_groups <= 0 || cap_entries <= 0) return;
-    if (cpu::exl3_supported(L.gu_type)) {   // the EXL3 types have their own kernels and no clamp or softcap
+    if (exl3_family(L.gu_type)) {   // the EXL3 types have their own kernels and no clamp or softcap
         basalt::log::error("basalt", "native_expert_grouped: EXL3 type %d has no clamped or softcap variant", L.gu_type);
         std::exit(1);
     }
@@ -3868,32 +3797,19 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
     if (chain && grid_groups <= 0 && g_dec_gy > 0 && gy > g_dec_gy) gy = g_dec_gy;
     const dim3 ggu((unsigned) ((2 * L.n_ff + GU_ROWS - 1) / GU_ROWS), (unsigned) gy);
     if (g_exp_phase != 2) {
-    if (L.up_type != L.gu_type) {
-        bool fused_mix = false;
-        if (!v1 && g_gu2 && !g_old_kernels && gu2_usable(L)) {
-            const dim3 g2((unsigned) ((2 * L.n_ff + GU2_ROWS - 1) / GU2_ROWS), ggu.y);
-            switch (L.gu_type * 100 + L.up_type) {
-#define GU_MIX_CASE(TG, TU) case TG * 100 + TU: \
-                native_gu2_kernel<TG, TU><<<g2, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up); fused_mix = true; break;
-                GU_MIX(GU_MIX_CASE)
-#undef GU_MIX_CASE
-                default: break;
-            }
+    if (L.up_type != L.gu_type) {   // a mixed layer: the gu2 rows only
+        if (v1 || !g_gu2 || g_old_kernels || !gu2_usable(L)) {
+            basalt::log::error("basalt", "native_expert_grouped: gate %d / up %d rows need the default kernels",
+                               L.gu_type, L.up_type);
+            std::exit(1);
         }
-        if (!fused_mix) {
-            const dim3 gh((unsigned) ((L.n_ff + GU_ROWS - 1) / GU_ROWS), ggu.y);
-            switch (L.gu_type) {
-#define GU_H0(T) case T: native_gu_half_kernel<T, false><<<gh, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate); break;
-                GU_FMTS(GU_H0)
-#undef GU_H0
-                default: basalt::log::error("basalt", "native_expert_grouped: gate %d", L.gu_type); std::exit(1);
-            }
-            switch (L.up_type) {
-#define GU_H1(T) case T: native_gu_half_kernel<T, true><<<gh, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, up); break;
-                GU_FMTS(GU_H1)
-#undef GU_H1
-                default: basalt::log::error("basalt", "native_expert_grouped: up %d", L.up_type); std::exit(1);
-            }
+        const dim3 g2((unsigned) ((2 * L.n_ff + GU2_ROWS - 1) / GU2_ROWS), ggu.y);
+        switch (L.gu_type * 100 + L.up_type) {
+#define GU_MIX_CASE(TG, TU) case TG * 100 + TU: \
+            native_gu2_kernel<TG, TU><<<g2, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up); break;
+            GU_MIX(GU_MIX_CASE)
+#undef GU_MIX_CASE
+            default: basalt::log::error("basalt", "native_expert_grouped: gate %d / up %d", L.gu_type, L.up_type); std::exit(1);
         }
     } else if (!v1 && !g_old_kernels && stream_ok() && L.gu_type == 40 && cap_entries >= kStreamWide && cap_groups <= kNvMaxGroups &&
                L.n_embd == 2304 && L.n_ff % 16 == 0) {
@@ -3971,13 +3887,13 @@ void native_expert_grouped(const NativeExpertLayout& L, const unsigned long long
                            const int32_t* n_groups, const int32_t* ent_dst, const int32_t* ent_tok, int64_t cap_groups,
                            int64_t cap_entries, const void* x_q8_1, void* scratch, float* out, void* stream,
                            int64_t grid_groups) {
-    if (cpu::exl3_supported(L.gu_type)) {   // x_q8_1 holds the tokens' float rows (native_expert_act_rows)
-        if (L.gelu || L.gate_softcap > 0.0f || L.up_softcap > 0.0f || L.swiglu_limit > 0.0f) {
-            basalt::log::error("basalt", "native_expert_grouped: EXL3 type %d has no GELU gate, clamp or softcap", L.gu_type);
+    if (exl3_family(L.gu_type)) {   // x_q8_1 holds the tokens' float rows (native_expert_act_rows)
+        if (L.gelu || L.gate_softcap > 0.0f || L.up_softcap > 0.0f) {
+            basalt::log::error("basalt", "native_expert_grouped: EXL3 type %d has no GELU gate or softcap", L.gu_type);
             std::exit(1);
         }
         exl3_expert_grouped(L, grp_ptr, grp_start, n_groups, ent_dst, ent_tok, cap_groups, cap_entries,
-                            (const float*) x_q8_1, scratch, out, stream, grid_groups);
+                            (const float*) x_q8_1, scratch, out, stream, grid_groups, L.swiglu_limit);
         return;
     }
     if (L.gelu)
@@ -3998,6 +3914,11 @@ void native_expert_grouped_clamped(const NativeExpertLayout& L, float swiglu_lim
                                    const int32_t* grp_start, const int32_t* n_groups, const int32_t* ent_dst,
                                    const int32_t* ent_tok, int64_t cap_groups, int64_t cap_entries, const void* x_q8_1,
                                    void* scratch, float* out, void* stream, int64_t grid_groups) {
+    if (exl3_family(L.gu_type)) {
+        exl3_expert_grouped(L, grp_ptr, grp_start, n_groups, ent_dst, ent_tok, cap_groups, cap_entries,
+                            (const float*) x_q8_1, scratch, out, stream, grid_groups, swiglu_limit);
+        return;
+    }
     grouped_impl<Act::Clamp>(L, grp_ptr, grp_start, n_groups, ent_dst, ent_tok, cap_groups, cap_entries, x_q8_1, scratch,
                              out, stream, grid_groups, swiglu_limit);
 }

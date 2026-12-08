@@ -3,14 +3,12 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cctype>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
-#include <limits>
 #include <sstream>
 #include <mutex>
 #include <string>
@@ -213,28 +211,6 @@ uint64_t os_pinnable_memory() {
 
 namespace {
 
-// A cgroup counter file: one unsigned decimal, then only whitespace.  False on a missing file, a sign, a suffix, a
-// second token or a value past 64 bits.
-bool read_cgroup_counter(const std::filesystem::path& file, uint64_t& value) {
-    std::ifstream input(file);
-    if (!input) return false;
-    std::ostringstream text;
-    text << input.rdbuf();
-    const std::string s = text.str();
-    size_t end = s.size();
-    while (end > 0 && std::isspace((unsigned char) s[end - 1])) --end;
-    if (end == 0) return false;
-    uint64_t v = 0;
-    for (size_t i = 0; i < end; ++i) {
-        if (s[i] < '0' || s[i] > '9') return false;
-        const uint64_t d = (uint64_t) (s[i] - '0');
-        if (v > (std::numeric_limits<uint64_t>::max() - d) / 10) return false;
-        v = v * 10 + d;
-    }
-    value = v;
-    return true;
-}
-
 bool read_cgroup_memory_stat(const std::filesystem::path& path, uint64_t current,
                              CgroupMemoryStat& stat) {
     std::ifstream input(path / "memory.stat");
@@ -319,8 +295,22 @@ bool cgroup_available_bytes(uint64_t limit, const CgroupMemoryStat& stat, uint64
     return true;
 }
 
-bool host_available_memory(HostMemory& m, const std::string& meminfo_arg, const std::string& self_cgroup_arg,
-                           const std::string& cgroup_root_arg) {
+namespace {
+struct LoadMemorySample {
+    uint64_t floor;
+    uint64_t host_available = 0;
+    const char* source = "OS";
+    std::filesystem::path group{};
+
+    void limited_by(uint64_t room, uint64_t available, const char* metric, const std::filesystem::path& path) {
+        if (room >= available || room >= floor) return;
+        source = metric;
+        group = path;
+    }
+};
+
+bool read_host_available_memory(HostMemory& m, const std::string& meminfo_arg, const std::string& self_cgroup_arg,
+                                const std::string& cgroup_root_arg, LoadMemorySample* sample = nullptr) {
     m = HostMemory{};
     const std::string meminfo = meminfo_arg.empty() ? basalt::platform::meminfo_path() : meminfo_arg;
     const std::string self_cgroup = self_cgroup_arg.empty() ? basalt::platform::self_cgroup_path() : self_cgroup_arg;
@@ -332,6 +322,7 @@ bool host_available_memory(HostMemory& m, const std::string& meminfo_arg, const 
         if (avail == 0) return false;
         m.available = m.pinnable = avail;
         m.cgroup_limit = ~0ull;
+        if (sample) sample->host_available = avail;
         return true;
     }
     // MemAvailable includes reclaimable page cache, unlike _SC_AVPHYS_PAGES.
@@ -350,6 +341,10 @@ bool host_available_memory(HostMemory& m, const std::string& meminfo_arg, const 
         }
     }
     if (bytes == 0) return false;
+    if (sample) {
+        sample->source = "MemAvailable";
+        sample->host_available = bytes;
+    }
     // A long-term pin moves its pages out of CMA pageblocks, so neither their free pages nor the cache MemAvailable
     // counts in them is pinnable: the CMA area is left out, or CmaFree where that is the larger (a CmaTotal of 0
     // beside free CMA pages is reported too).
@@ -394,16 +389,14 @@ bool host_available_memory(HostMemory& m, const std::string& meminfo_arg, const 
         const std::filesystem::path mroot = root / "memory";
         for (auto path = visible_group(mroot, v1_path); path.string().rfind(mroot.string(), 0) == 0;
              path = path.parent_path()) {
+            std::ifstream limit_file(path / "memory.limit_in_bytes"), usage_file(path / "memory.usage_in_bytes");
             uint64_t cap = 0, usage = 0;
-            // the same strict counter parse as v2: a numeric prefix is a malformed file, not a reading.  A
-            // finite limit with an unreadable or malformed usage leaves the room unknown (refused, as v2);
-            // a group without a limit (or an unlimited one, near 2^63) needs no usage reading.
-            if (read_cgroup_counter(path / "memory.limit_in_bytes", cap) && cap < (1ull << 62)) {
-                if (!read_cgroup_counter(path / "memory.usage_in_bytes", usage)) return false;
+            if (limit_file >> cap && usage_file >> usage && cap < (1ull << 62)) {
                 const uint64_t raw_room = usage < cap ? cap - usage : 0;
                 uint64_t room = raw_room;
                 CgroupMemoryStat stat;
                 if (read_cgroup_v1_memory_stat(path, usage, stat) && !cgroup_available_bytes(cap, stat, room)) return false;
+                if (sample) sample->limited_by(room, bytes, "cgroup-v1", path);
                 bytes = std::min(bytes, room);
                 m.cgroup_limit = std::min(m.cgroup_limit, cap);
                 m.cgroup_free = std::min(m.cgroup_free, raw_room);
@@ -413,22 +406,21 @@ bool host_available_memory(HostMemory& m, const std::string& meminfo_arg, const 
     } else if (v2) {
         for (auto path = visible_group(root, v2_path); path.string().rfind(root.string(), 0) == 0;
              path = path.parent_path()) {
-            std::ifstream limit_file(path / "memory.max");
+            std::ifstream limit_file(path / "memory.max"), current_file(path / "memory.current");
             std::string limit;
             uint64_t current = 0;
             // the host's root group, and a group whose parent does not enable the memory controller, have no limit
-            if (limit_file >> limit && limit != "max") {
+            if (limit_file >> limit && current_file >> current && limit != "max") {
                 try {
                     size_t consumed = 0;
                     const uint64_t cap = std::stoull(limit, &consumed);
                     if (consumed != limit.size()) return false;
-                    // a limit with an unreadable or malformed usage: room unknown
-                    if (!read_cgroup_counter(path / "memory.current", current)) return false;
                     CgroupMemoryStat stat;
                     if (!read_cgroup_memory_stat(path, current, stat)) return false;
                     uint64_t cgroup_available = 0;
                     if (!cgroup_available_bytes(cap, stat, cgroup_available)) return false;
                     const uint64_t raw_room = current < cap ? cap - current : 0;
+                    if (sample) sample->limited_by(cgroup_available, bytes, "cgroup-v2", path);
                     bytes = std::min(bytes, cgroup_available);
                     m.cgroup_limit = std::min(m.cgroup_limit, cap);
                     m.cgroup_free = std::min(m.cgroup_free, raw_room);
@@ -442,10 +434,21 @@ bool host_available_memory(HostMemory& m, const std::string& meminfo_arg, const 
     return true;
 }
 
-uint64_t available_memory() {
+uint64_t sample_available_memory(LoadMemorySample* sample = nullptr) {
     HostMemory m;
-    return host_available_memory(m) ? m.available : os_available_memory();
+    if (read_host_available_memory(m, "", "", "", sample)) return m.available;
+    const uint64_t available = os_available_memory();
+    if (sample) *sample = {sample->floor, available, "OS fallback", {}};
+    return available;
 }
+}  // namespace
+
+bool host_available_memory(HostMemory& m, const std::string& meminfo_arg, const std::string& self_cgroup_arg,
+                           const std::string& cgroup_root_arg) {
+    return read_host_available_memory(m, meminfo_arg, self_cgroup_arg, cgroup_root_arg);
+}
+
+uint64_t available_memory() { return sample_available_memory(); }
 
 uint64_t pinnable_memory() {
     HostMemory m;
@@ -496,11 +499,19 @@ struct MemoryWatchdog {
                     std::lock_guard<std::mutex> lk(wait_mu);
                     if (stop) return;
                 }
-                const uint64_t avail = available_memory();
+                LoadMemorySample sample{floor_bytes};
+                const uint64_t avail = sample_available_memory(&sample);
                 if (avail > 0 && avail < floor_bytes) {
+                    const auto group = sample.group.string();
+                    const uint64_t reserve = ram_reserve();
+                    basalt::log::info("basalt", "RAM load check: %llu MiB available (%s%s%s), %llu MiB on host, "
+                                                "%llu MiB required, %llu MiB reserve",
+                                      (unsigned long long) (avail >> 20), sample.source, group.empty() ? "" : " at ",
+                                      group.c_str(), (unsigned long long) (sample.host_available >> 20),
+                                      (unsigned long long) (floor_bytes >> 20), (unsigned long long) (reserve >> 20));
                     basalt::log::error("basalt", "%s",
                                        ram_exhausted_message(avail, g_resident_mode.load(), g_resident_copy.load(),
-                                                             ram_reserve()).c_str());
+                                                             reserve).c_str());
                     _exit(1);
                 }
                 std::unique_lock<std::mutex> lk(wait_mu);
@@ -1245,6 +1256,10 @@ bool drop_mapped_view(const void* base, uint64_t view_bytes, uint64_t off, uint6
 
 // ---------------------------------------------------------------------------------------------------- host regions
 
+#if !defined(_WIN32)
+std::string commit_headroom_note() { return {}; }
+#endif
+
 #if defined(_WIN32)
 namespace {
 // A size in GiB, for the notes that have to say how big something was.
@@ -1254,9 +1269,10 @@ std::string gib_size(uint64_t bytes) {
     return buf;
 }
 
-// What the OS could still commit, for the note that has to say why the arena did not fit.  The commit charge is the
-// sum of RAM and the page file, so its free part is the headroom the arena has to fit into.  Empty when the OS
-// gives no reading.
+}  // namespace
+
+// The commit charge is the sum of RAM and the page file, so its free part is the headroom an allocation has to fit
+// into.
 std::string commit_headroom_note() {
     MEMORYSTATUSEX ms{};
     ms.dwLength = sizeof ms;
@@ -1265,7 +1281,6 @@ std::string commit_headroom_note() {
            gib_size((uint64_t) ms.ullTotalPageFile) + " (RAM plus page file), " +
            gib_size((uint64_t) ms.ullTotalPhys) + " of RAM";
 }
-}  // namespace
 
 
 static void* alloc_region_raw(uint64_t bytes, RegionBacking& got, std::string& note, const std::string& shared_file,

@@ -111,8 +111,9 @@ router_logits_kernel(const float* __restrict__ x, const W* __restrict__ gate, in
                       n_expert, row, red);
 }
 
-// The same logits, MT token vectors held in registers per thread while sweeping e_per_block gate rows from L2 (#970):
-// x is read once (or a few times for smaller T) instead of once per small expert group. Exact reduction order preserved.
+// The same logits, MT token vectors held in registers per thread while sweeping e_per_block gate rows from L2:
+// x is read once (or a few times for smaller T) instead of once per small expert group. Each (row, token) sum runs in
+// router_logits_row's exact order (thread columns, then the warp tree, then the warps in order), so the bits match.
 template <typename W, int NV, int MT>
 __device__ void router_logits_xreg_stage(const float* __restrict__ x, const W* __restrict__ gate, int n_embd,
                                          int n_expert, int n_tokens, int e_per_block, int bx, int by,
@@ -450,24 +451,19 @@ void router_logits_impl(const float* x, const W* gate, int n_tokens, const Route
         throw std::invalid_argument("router: unsupported geometry");
     cudaStream_t st = (cudaStream_t) stream;
     constexpr int kLaunchTok = kMaxTok * 65535;   // grid.y limit
-    // a prompt's many tokens: cache kXregTok token vectors in registers and sweep experts from L2 (#970 + NV=2 for 2048)
+    // a prompt's many tokens: cache kXregTok token vectors in registers and sweep experts from L2
     constexpr int kXregTok = 4;
-    const bool xreg2 = a.n_embd == 4 * 2 * kLogitThreads;
     const bool xreg3 = a.n_embd == 4 * 3 * kLogitThreads;
     const bool xreg5 = a.n_embd == 4 * 5 * kLogitThreads;
     const bool rows2_2304 = n_tokens >= 2 && a.n_embd == 2304 && a.n_expert % 2 == 0;
     for (int t0 = 0; t0 < n_tokens; t0 += kLaunchTok) {
         const int nt = n_tokens - t0 < kLaunchTok ? n_tokens - t0 : kLaunchTok;
-        if (nt >= kRowsMinTok && (xreg2 || xreg3 || xreg5)) {
+        if (nt >= kRowsMinTok && (xreg3 || xreg5)) {
             const int blocks_e = nt >= 1024 ? 1 : nt >= 512 ? 2 : nt >= 256 ? 4 : 8;
             const int e_per_block = (a.n_expert + blocks_e - 1) / blocks_e;
             const int gx = (a.n_expert + e_per_block - 1) / e_per_block;
             const dim3 grid(gx, (nt + kXregTok - 1) / kXregTok);
-            if (xreg2)
-                router_logits_xreg_kernel<W, 2, kXregTok><<<grid, kLogitThreads, 0, st>>>(
-                    x + (size_t) t0 * a.n_embd, gate, a.n_embd, a.n_expert, nt, e_per_block,
-                    logits + (size_t) t0 * a.n_expert);
-            else if (xreg3)
+            if (xreg3)
                 router_logits_xreg_kernel<W, 3, kXregTok><<<grid, kLogitThreads, 0, st>>>(
                     x + (size_t) t0 * a.n_embd, gate, a.n_embd, a.n_expert, nt, e_per_block,
                     logits + (size_t) t0 * a.n_expert);

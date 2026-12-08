@@ -26,9 +26,8 @@ namespace basalt::dense {
 
 // the window rows the decode recurrence actually takes: below compute capability 9.0 dec_gdn_rec runs as its split
 // form, instantiated up to kDecMaxT rows (gdn_window.cu), and the tree's 32-row block width needs clusters; a
-// session's window (its --spec clamp, the drafter's tree width) ends at this cap.  kWindow itself is model.hpp's
-// now (the batch window's per-session width, upstream made Model::rows dynamic over it); a session's window is
-// clamped to this cap, and the batch window's rows (Model::rows) to kBatch.
+// session's window (its --spec clamp, the drafter's tree width) ends at this cap. kWindow itself is
+// include/basalt/dense/model.hpp's (upstream moved it there with the batch-window series).
 inline int window_cap() { return kernels::dec_gdnf_mode() == 0 ? kernels::kDecMaxT : kWindow; }
 constexpr int kNarrow = 8;        // the narrower MMQ tile for windows of up to 8 rows
 constexpr int kDraftQ = 20;       // candidates a block drafter's position keeps at most (its selector's top_k)

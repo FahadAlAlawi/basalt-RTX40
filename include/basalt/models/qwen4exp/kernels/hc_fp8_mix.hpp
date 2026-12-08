@@ -17,9 +17,6 @@ namespace basalt::kernels {
 void hc_fp8_mix_register(const void* w, const std::uint8_t* codes, const std::uint16_t* scales);
 /// Whether `w` has a registered copy.
 bool hc_fp8_mix_has(const void* w);
-/// Whether the device runs the encoded route (the fused medium shape's TMA path). False below sm_90, where only
-/// the T <= 2 stream route exists.
-bool hc_fp8_mix_encoded_supported();
 /// Enqueue the read (a.T up to 512, a.n_embd 2048) on `stream`; false when w_down or w_up has no copy.
 bool hc_fp8_mix_read(const HcFusedArgs& a, void* stream);
 

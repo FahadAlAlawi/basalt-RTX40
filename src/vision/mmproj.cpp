@@ -107,7 +107,7 @@ void Mmproj::release() {
 
 Mmproj::~Mmproj() { release(); }
 
-bool Mmproj::open(const core::FileRange& range, std::string& err, const char* projector, bool prefer_mmap) {
+bool Mmproj::open(const core::FileRange& range, std::string& err, const char* projector) {
     release();
     hp_ = {};
     projector_.clear();
@@ -125,9 +125,9 @@ bool Mmproj::open(const core::FileRange& range, std::string& err, const char* pr
     if (file_bytes < 32 || offset > whole || file_bytes > whole - offset || (uint64_t) (size_t) file_bytes != file_bytes)
         return fail("cannot read " + path);
     size_ = (size_t) file_bytes;
-    // read whole with block-aligned unbuffered reads, so the file cache neither copies nor keeps it; a caller asking
-    // for mmap (`prefer_mmap`), a file system that refuses unbuffered reads, or a platform without one maps instead
-    if (!prefer_mmap) {
+    // read whole with block-aligned unbuffered reads, so the file cache neither copies nor keeps it; a file system that
+    // refuses them, and a platform with no unbuffered descriptor, is mapped instead
+    {
         constexpr size_t kAlign = 4096, kChunk = 16u << 20;
         const int dfd = platform::open_unbuffered(path);
         void* mem = nullptr;

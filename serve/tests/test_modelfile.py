@@ -199,9 +199,8 @@ class Vision(Tmp):
         path = self.build(vision=True)                      # a dialect whose encoder always lives in the engine
         with mock.patch("serve.engine.modelfile.dialect_for", return_value=mock.Mock(in_engine_vision=True)):
             cfg = modelfile.model_config(modelfile.ModelSpec(path, vision="dynamic"), str(self.engine_bin))
-        self.assertTrue(cfg["vision"]["in_engine"])         # the encoder is the engine process itself
+        self.assertEqual(cfg["vision"]["engine_bin"], cfg["engine_bin"])   # the encoder is the engine process
         self.assertEqual(cfg["vision"]["mode"], "dynamic")
-        self.assertTrue(cfg["vision"]["gpu"])               # dynamic encodes on the engine's card
 
     def test_error_when_the_sidecar_is_missing(self):
         path = self.build(vision=True)
@@ -235,7 +234,8 @@ class Cli(Tmp):
             if made[0].done:
                 raise KeyboardInterrupt
             real_sleep(0.01)
-        with mock.patch.object(sys, "argv", ["server", *argv]), mock.patch.object(server, "serve", return_value=mock.MagicMock()), \
+        # port 0: the start's port probe never meets a server already running on the box
+        with mock.patch.object(sys, "argv", ["server", "--port", "0", *argv]), mock.patch.object(server, "serve", return_value=mock.MagicMock()), \
                 mock.patch.object(server, "Registry", Spy), mock.patch.object(server.time, "sleep", sleep):
             try:
                 return types.SimpleNamespace(code=server.main())

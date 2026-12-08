@@ -80,17 +80,12 @@ void Prefill::set_session(core::SessionState& ss) {
 bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, core::SessionState& ss,
                    core::ExpertSource* src, const core::ExpertCache* cache, const int32_t* host_res, int64_t chunk,
                    void* stream, std::string& err, void* borrow, uint64_t borrow_bytes) {
-    sync_dims(g);
+    detail::sync_dims(g);
     Impl& m = *impl_;
     m.wt = &wt; m.g = &g; m.ss = &ss; m.src = src; m.cache = cache; m.host_res = host_res;
     m.T = chunk; m.cs = (cudaStream_t) stream; m.stats = &stats_;
     if (g.n_embd != N || g.hc != HC || g.hc_lr != LR || (!g.dense() && g.n_expert < 1) || ss.k != K) {
-        char why[224];
-        std::snprintf(why, sizeof why, "prefill: geometry differs from the artifact's: embd %lld/%lld hc %lld/%lld "
-                      "hc_lr %lld/%lld experts %lld k %lld/%lld", (long long) g.n_embd, (long long) N,
-                      (long long) g.hc, (long long) HC, (long long) g.hc_lr, (long long) LR,
-                      (long long) g.n_expert, (long long) ss.k, (long long) K);
-        err = why; return false;
+        err = "prefill: geometry differs from the artifact's"; return false;
     }
     cudaGetDevice(&m.device);
     if (stage_le_ < 0) stage_le_ = g.n_layers;

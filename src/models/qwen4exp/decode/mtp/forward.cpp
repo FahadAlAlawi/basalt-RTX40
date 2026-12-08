@@ -247,7 +247,7 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
             }
             if (par_ && dec_draft_hcf()) {   // the read with its write folded in, and the router when it is native
                 HcFusedArgs h = hcf_args(fa.data(), T, xn_, (int) g_->n_embd);
-                if ((mtp_n_expert_ == 512 || mtp_n_expert_ == 256) && (K == 10 || K == 8)) {
+                if (g.n_expert == 512 && K == 10) {
                     h.w_router = bf16("mlp.gate.weight"); h.logits = logits_; h.ids = ids_; h.weights = w_;
                     routed = true;
                 }
@@ -265,13 +265,14 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
         const bool sh_par = par_;
         if (sh_par) fork(cs);
         for (int t = 0; t < T && !routed; ++t) {
-            bf16_gemv_fp32_mmvf(mixed_ + t * N, bf16("mlp.gate.weight"), logits_ + t * mtp_n_expert_, (int) N, (int) mtp_n_expert_, cs);
-            native_router_top10_multi(logits_ + t * mtp_n_expert_, ids_ + t * K, w_ + t * K, 1, cs, (int) mtp_n_expert_, (int) K);
+            bf16_gemv_fp32_mmvf(mixed_ + t * N, bf16("mlp.gate.weight"), logits_ + t * g.n_expert, (int) N, (int) g.n_expert, cs);
+            if (native_router_supported(g.n_expert, K) && g.norm_topk)
+                native_router(logits_ + t * g.n_expert, ids_ + t * K, w_ + t * K, (int) g.n_expert, (int) K, cs);
+            else   // the generic top-k kernel for any other expert and pick count, or unrenormalised weights
+                router_top10(logits_ + t * g.n_expert, 1, (int) g.n_expert, (int) K, ids_ + t * K, w_ + t * K, cs, g.norm_topk);
         }
-        // the grouped experts hold at most 8 rows per expert group (s2_expert_grouped's GMAX)
-        if (T > 8) { err = "mtp: the draft window exceeds the grouped kernel's group size (8 rows; lower --drafter-spec)"; return false; }
-        moe_group_resident(ids_, (int) (T * K), (int) K, experts_, (int64_t) g.s2_blob_bytes(), grp_ptr_,
-                           grp_start_, grp_counts_, hit_dst_, hit_slot_, cs, expert_ptrs_, m_ehits_);
+        moe_group_resident(ids_, (int) (T * K), (int) K, experts_, (int64_t) basalt::kernels::cpu::q2_blob_bytes(g.n_embd, g.n_ff), grp_ptr_,
+                           grp_start_, grp_counts_, hit_dst_, hit_slot_, cs);
         quantize_q8_0_scaled(mixed_, hit_xq_, hit_xs_, (int64_t) T * N, cs);
         moe_grouped_s2(grp_ptr_, grp_start_, grp_counts_, hit_dst_, hit_slot_, (int64_t) T * K, (int64_t) T * K, hit_xq_,
                        hit_xs_, hit_scratch_, parts_, cs);

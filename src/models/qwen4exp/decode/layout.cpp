@@ -1,8 +1,6 @@
 // src/models/qwen4exp/decode/layout.cpp - the shape checks.  See the header for why this exists.
 #include <cstring>
 #include "basalt/models/qwen4exp/decode/layout.hpp"
-#include "basalt/models/qwen4exp/kernels/ngram.hpp"
-#include "basalt/kernels/gdn_prompt.hpp"
 
 #include <cstdio>
 

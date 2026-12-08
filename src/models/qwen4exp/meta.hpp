@@ -29,39 +29,6 @@ inline void select_shape(const core::ModelGeometry& g) {
     if (const int i = shape_of(g); i >= 0) active_shape_index_ref() = i;
 }
 
-inline core::ModelGeometry geometry_from_gguf(const GgufFile& g) {
-    core::ModelGeometry d;
-    if (const MetaValue* v = g.get("qwen4exp.embedding_length")) d.n_embd = (int64_t) v->u;
-    if (const MetaValue* v = g.get("qwen4exp.full_attention_interval")) d.qsa_interval = (int64_t) v->u;
-    if (const MetaValue* v = g.get("qwen4exp.block_count")) {
-        int64_t bc = (int64_t) v->u;
-        if (const MetaValue* nn = g.get("qwen4exp.nextn_predict_layers")) {
-            const int64_t nextn = (int64_t) nn->u;
-            if (nextn > 0 && bc > nextn && (bc - nextn) % d.qsa_interval == 0) bc -= nextn;
-        }
-        d.n_layers = bc;
-    }
-    if (const MetaValue* v = g.get("qwen4exp.ssm.state_size")) d.ssm_state_size = (int64_t) v->u;
-    if (const MetaValue* v = g.get("qwen4exp.ssm.group_count")) d.ssm_k_heads = (int64_t) v->u;
-    if (const MetaValue* v = g.get("qwen4exp.ssm.time_step_rank")) d.ssm_v_heads = (int64_t) v->u;
-    if (const MetaValue* v = g.get("qwen4exp.ssm.conv_kernel")) d.ssm_d_conv = (int64_t) v->u;
-    d.ssm_value_dim = d.ssm_state_size * d.ssm_v_heads;
-    d.ssm_conv_channels = 2 * d.ssm_state_size * d.ssm_k_heads + d.ssm_value_dim;
-    if (const MetaValue* v = g.get("qwen4exp.attention.head_count")) d.n_head = (int64_t) v->u;
-    if (const MetaValue* v = g.get("qwen4exp.attention.head_count_kv")) d.n_head_kv = (int64_t) v->u;
-    if (const MetaValue* v = g.get("qwen4exp.attention.key_length")) d.head_dim = (int64_t) v->u;
-    if (const MetaValue* v = g.get("qwen4exp.attention.indexer.head_count")) d.idx_q_heads = (int64_t) v->u;
-    if (const MetaValue* v = g.get("qwen4exp.attention.indexer.key_length")) d.idx_key_dim = (int64_t) v->u;
-    if (const MetaValue* v = g.get("qwen4exp.hyper_connection.count")) d.hc = (int64_t) v->u;
-    if (const MetaValue* v = g.get("qwen4exp.hyper_connection.low_rank")) d.hc_lr = (int64_t) v->u;
-    if (const MetaValue* v = g.get("qwen4exp.expert_count")) d.n_expert = (int64_t) v->u;
-    if (const MetaValue* v = g.get("qwen4exp.expert_used_count")) d.n_expert_used = (int64_t) v->u;
-    if (const MetaValue* v = g.get("qwen4exp.expert_feed_forward_length")) d.n_ff = (int64_t) v->u;
-    if (const MetaValue* v = g.get("qwen4exp.embedding_length_per_layer_input")) d.ple_head_dim = (int64_t) v->u;
-    else d.ple_head_dim = d.n_embd / 16;
-    return d;
-}
-
 /// The geometry a pack's metadata states.  The layer count, the expert count and the top-k are the pack's own; the widths
 /// that make a shape (hidden size, attention heads, GDN value heads, indexer width, expert width, hyper-connection rank)
 /// must be one of the built shapes together; every other width is a kernel contract, so a pack whose metadata names another one is refused

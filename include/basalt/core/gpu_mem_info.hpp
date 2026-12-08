@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
 
 namespace basalt::core {
 
@@ -47,18 +48,26 @@ inline bool nvml_device_memory(size_t& free_bytes, size_t& total_bytes) {
     return true;
 }
 
-/// cudaMemGetInfo, with an integrated GPU's free memory as the host's MemAvailable (at most the total).
+/// An integrated GPU's free memory: the RAM this process can get (`host_available`, platform::available_memory), at
+/// most the total; the runtime's own reading where the host gives none (0).
 ///
-/// An integrated GPU's memory is the machine's. Its driver reports MemFree as free, so the page cache counts as
-/// used: right after a large download or file read it reports little free while most of the memory is available, and
-/// every plan refuses. Its allocations take page cache back on demand, so MemAvailable is what a plan can spend.
+/// The runtime reports the host's MemFree, so the page cache counts as used: right after a large download or file read
+/// it reports little free while most of the memory is available. Allocations take page cache back on demand, so the
+/// host's available memory is what a plan can spend. That figure is also lowered to the room under the process's
+/// cgroup memory limit, which the runtime's reading knows nothing of: a plan sized past it is killed or evicts the
+/// page cache the engine reads its files through, so it is the bound even where it is below MemFree.
+inline size_t integrated_free_bytes(size_t runtime_free, size_t total, uint64_t host_available) {
+    if (host_available == 0) return std::min(runtime_free, total);
+    return (size_t) std::min<uint64_t>(total, host_available);
+}
+
+/// cudaMemGetInfo, with an integrated GPU's free memory as the host's available memory (integrated_free_bytes).
 ///
-/// A discrete card whose driver pages device memory out to system memory is still reported as the runtime reports it.
-/// Upstream's NVML reading for such a driver (04702735) is deliberately not taken here: on a WDDM desktop the
-/// NVML-minus-runtime gap IS the fallback reserve - an allocation in it succeeds but pages - so a plan that spends it
-/// under-spills the experts by exactly the gap and then fails its own pool check once the card is truly full. The
-/// models keep the driver's room beside the plan (`driver_floor`, --vram-reserve-mib); the card's spendable bytes are
-/// the runtime's.
+/// A discrete card is reported as the runtime reports it.  Upstream's NVML reading for a driver that pages device
+/// memory out to system memory (04702735) is deliberately not taken here: on a WDDM desktop the NVML-minus-runtime
+/// gap IS that fallback - an allocation in it succeeds but pages - so a plan that spends it under-spills the
+/// experts by exactly the gap and then fails its own pool check once the card is truly full.  The models keep the
+/// driver's room beside the plan (`driver_floor`, --vram-reserve-mib); the card's spendable bytes are the runtime's.
 ///
 /// An integrated GPU with a carve-out of its own, which the OS does not see, has its size in NVML: cudaMemGetInfo adds
 /// a shared segment of the OS's RAM to it and leaves out what the virtual memory API maps, so each figure is at most NVML's.
@@ -71,7 +80,7 @@ inline cudaError_t gpu_mem_info(size_t* free_bytes, size_t* total_bytes) {
         *free_bytes = std::min({*free_bytes, own_free, *total_bytes});
         return e;
     }
-    *free_bytes = std::min(*total_bytes, std::max<size_t>(*free_bytes, (size_t) basalt::platform::available_memory()));
+    *free_bytes = integrated_free_bytes(*free_bytes, *total_bytes, basalt::platform::available_memory());
     return e;
 }
 

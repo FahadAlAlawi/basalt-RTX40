@@ -135,14 +135,9 @@ class Qwen4Exp(Arch):
         return lic
 
     def default_name(self, first_gguf, kv, sections_from=False):
-        stem = gguf_stem(first_gguf)
-        tag = re.search(r"flash-next[-.](.+)$", stem, re.I)
-        if tag:
-            return f"Qwen3.8-Flash-Next {tag.group(1)}"
-        gname = (kv.get("general.name") or "").strip()
-        if gname and stem.lower().startswith(gname.lower() + "-"):
-            return f"{gname} {stem[len(gname) + 1:]}"
-        return gname or "Qwen3.8-Flash-Next"
+        tag = re.search(r"flash-next[-.](.+)$", gguf_stem(first_gguf), re.I)
+        # the quant comes from the file name; without a tag the name carries none rather than a guessed one
+        return f"Qwen3.8-Flash-Next {tag.group(1)}" if tag else "Qwen3.8-Flash-Next"
 
 
 register(Qwen4Exp())

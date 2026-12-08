@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import hashlib
-import inspect
 import json
 import os
 import shutil
@@ -730,25 +729,12 @@ class EngineVision(Vision):
                 for (img, _), k in zip(jobs, todo):
                     img.write_bytes(datas[k])
                 if jobs:
-                    committed: set[int] = set()
-
-                    def commit(idx: int, line: str) -> None:
-                        if idx in committed or idx >= len(todo):
-                            return
+                    lines = self.engine.encode_images(jobs)
+                    for k, (_, part), line in zip(todo, jobs, lines):
                         n = int(line.split()[1])              # an ERR line raises here, as it did before
-                        k, (_, part) = todo[idx], jobs[idx]
                         out = self.dir / f"{k}.sve"
                         os.replace(part, out)                 # published whole: a reader never sees half of it
                         results[k] = self._remember(k, out, n)
-                        committed.add(idx)
-
-                    enc = self.engine.encode_images
-                    if "on_ok" in inspect.signature(enc).parameters:
-                        lines = enc(jobs, on_ok=commit)
-                    else:
-                        lines = enc(jobs)
-                    for idx, line in enumerate(lines):
-                        commit(idx, line)
             finally:
                 for img, part in jobs:
                     _unlink_quietly(img)
@@ -831,8 +817,6 @@ def child_env(cfg: dict) -> dict:
     if gpu_list(cfg):                              # number cards as nvidia-smi does
         env["CUDA_DEVICE_ORDER"] = "PCI_BUS_ID"      # CUDA's default order differs
         env["CUDA_VISIBLE_DEVICES"] = ",".join(str(i) for i in gpu_list(cfg))
-    if (cfg.get("vision") or {}).get("in_engine") and cfg["vision"].get("mode") == "cpu":
-        env["BASALT_VISION_CPU"] = "1"
     return env
 
 

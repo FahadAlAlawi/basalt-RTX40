@@ -62,14 +62,6 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
     else if (a == "--spec-oracle") o.spec_oracle = args.next("--spec-oracle");
     else if (a == "--spec-corrupt") o.spec_corrupt = std::atoi(args.next("--spec-corrupt"));
     else if (a == "--mtp-window") o.mtp_window = std::atoll(args.next("--mtp-window"));
-    else if (a == "--drafter") {
-        o.drafter = args.next("--drafter");
-        if (o.drafter != "auto" && o.drafter != "dflash2" && o.drafter != "mtp") {
-            basalt::log::error("basalt", "--drafter: expected auto, dflash2, or mtp, got '%s'", o.drafter.c_str());
-            code = 2;
-            return true;
-        }
-    }
     else if (a == "--adapt-every") { o.adapt_every = std::atoi(args.next("--adapt-every")); o.adapt_every_given = true; }
     else if (a == "--adapt-decay") { o.adapt_decay = (float) std::atof(args.next("--adapt-decay")); o.adapt_decay_set = true; }
     else if (a == "--prefill-cpu-share") o.prefill_cpu_share = std::atof(args.next("--prefill-cpu-share"));
@@ -87,6 +79,10 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
     }
     else if (a == "--short-read") o.short_read = std::max(0LL, std::atoll(args.next("--short-read")));
     else if (a == "--suffix-draft") o.suffix_draft = std::max(0, std::atoi(args.next("--suffix-draft")));
+    else if (a == "--drafter") {
+        o.drafter = args.next("--drafter");
+        if (o.drafter != "mtp" && o.drafter != "dflash2") { basalt::log::error("basalt", "--drafter: mtp or dflash2"); { code = 2; return true; } }
+    }
     else if (a == "--mtp-max-t") o.mtp_max_t = std::max(0, std::atoi(args.next("--mtp-max-t")));
     else if (a == "--control-vector") o.cvec_files.push_back({args.next("--control-vector"), 1.0f});
     else if (a == "--control-vector-scaled") {
@@ -120,13 +116,7 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
         else if (d.rfind("single:", 0) == 0) o.cvec_single = std::atoi(d.c_str() + 7);
         else { basalt::log::error("basalt", "--cvec-dir: per-layer or single:L, got '%s'", d.c_str()); { code = 2; return true; } }
     }
-    else if (a == "--loop") o.loop_path = args.next("--loop");
-    else if (a == "--loop-depth") o.loop_depth = std::atoi(args.next("--loop-depth"));
-    else if (a == "--loopcd-omega") o.loopcd_omega = std::strtof(args.next("--loopcd-omega"), nullptr);
-    else if (a == "--loopcd-ref") o.loopcd_ref = args.next("--loopcd-ref");
-    else if (a == "--loopcd-outlier-thresh")
-        o.loopcd_outlier_thresh = std::strtof(args.next("--loopcd-outlier-thresh"), nullptr);
-    else if (a == "--adapt-swaps") o.adapt_swaps = std::atoi(args.next("--adapt-swaps"));
+    else if (a == "--adapt-swaps") { o.adapt_swaps = std::atoi(args.next("--adapt-swaps")); o.adapt_swaps_given = true; }
     else if (a == "--peer-exclusive") { o.peer_exclusive = true; o.peer_exclusive_given = true; }
     else if (a == "--peer-adapt-swaps") o.peer_adapt_swaps = std::atoi(args.next("--peer-adapt-swaps"));
     else if (a == "--expert-profile-save") o.expert_profile_save = args.next("--expert-profile-save");

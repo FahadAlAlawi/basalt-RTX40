@@ -32,9 +32,6 @@ public:
     /// The bytes `load` uploads, from the headers only.
     static bool plan_bytes(const std::vector<std::string>& shards, const ModelFile& mf, uint64_t& out, std::string& err);
     bool run(const float* mixed, float* logits, void* stream, std::string& err) const;
-    bool run_rows(const float* mixed, int n_rows, void* xq_scratch, float* logits, void* stream, std::string& err) const;
-    int n_in() const { return n_in_; }
-    int n_out() const { return n_out_; }
     uint64_t weight_bytes() const { return bytes_; }
     bool loaded() const { return weights_ != nullptr || i8_ != nullptr; }
     /// The GGUF blocks, for the verify window's multi-column head (null for an int8 head).
@@ -47,11 +44,11 @@ public:
     const void* vproxy() const { return vproxy_; }
     /// A Q8_0 head held as bit planes (q80_vhead.hpp): weights() is in that layout for every reader.
     bool planes() const { return planes_; }
+    /// finish() rewrites this head into bit planes: what sizing before finish counts with.
+    bool planes_planned() const;
     /// The pack's row-scaled int8 head for the W8A8 verify head (prefill/i8_gemm.hpp's plane): codes [n_out][n_in]
     /// then FP32 row scales; null without the pack's head_i8 section.
     const void* i8() const { return i8_; }
-    /// finish() rewrites this head into bit planes: what sizing before finish counts with.
-    bool planes_planned() const;
 
 private:
     bool load_i8(const ModelFile& mf, int64_t n_in, int64_t n_out, LoadPlan& reads, std::string& err);

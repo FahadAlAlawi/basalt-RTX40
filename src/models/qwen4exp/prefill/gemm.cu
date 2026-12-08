@@ -1,6 +1,7 @@
 #include <vector>
 // src/models/qwen4exp/prefill/gemm.cu - see include/basalt/models/qwen4exp/prefill/gemm.hpp.
 #include "basalt/models/qwen4exp/prefill/gemm.hpp"
+#include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/kernels/dequant_bf16.hpp"
 #include "basalt/prefill/i8_gemm.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
@@ -28,14 +29,16 @@
 #include <mutex>
 #include <tuple>
 #include "basalt/core/diag.hpp"
+#include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/log.hpp"
+#include "ple_warm.hpp"
 
 
 namespace basalt::prefill {
 namespace {
 
-[[maybe_unused]] void ck(cublasStatus_t s, const char* what) {
+void ck(cublasStatus_t s, const char* what) {
     if (s != CUBLAS_STATUS_SUCCESS) {
         basalt::log::error("basalt", "prefill gemm: %s: cuBLAS status %d", what, (int) s);
         std::exit(1);
@@ -309,6 +312,11 @@ void warn_width_fallback(Pinned& p, int64_t T, int64_t N, int64_t K) {
                      (long long) T, (long long) N, (long long) K);
 }
 
+detail::PleWarmGate& ple_warm_gate() {
+    static detail::PleWarmGate gate;
+    return gate;
+}
+
 }  // namespace
 
 bool Gemm::prepare_handle(std::string& err) {
@@ -335,11 +343,16 @@ bool Gemm::prepare_handle(std::string& err) {
     // long one).  Warm a short and the long sizes a prompt chunk reaches; the long ones when the card has the room.
     const int64_t T16 = 256, N16 = 8192, K16 = 2048, E = basalt::kernels::ple_n_embd(), HD = basalt::kernels::ple_hc_dim();
     size_t free_b = 0, total_b = 0;
-    cudaMemGetInfo(&free_b, &total_b);
+    const bool have_mem = basalt::core::gpu_mem_info(&free_b, &total_b) == cudaSuccess;
+    if (!have_mem) (void) cudaGetLastError();
+    auto warm_need = [&](int64_t t) -> size_t {
+        return (size_t) t * std::max(HD, E) * 4 + (size_t) t * std::max(K16, E) * 2 +
+               (size_t) std::max(N16 * K16, HD * E) * 2 + (96u << 20);
+    };
+    if (!have_mem || !detail::ple_warm_fits(free_b, warm_need(4096))) return true;
     std::vector<int64_t> warm_t = {4096};
     for (const int64_t t : {16384, 32768}) {
-        const size_t need = (size_t) t * std::max(HD, E) * 4 + (size_t) t * std::max(K16, E) * 2 + (size_t) std::max(N16 * K16, HD * E) * 2 + (96u << 20);
-        if (free_b > need + (4ull << 30)) warm_t.push_back(t);   // leave the card's other users their room
+        if (detail::ple_warm_fits(free_b, warm_need(t), 4ull << 30)) warm_t.push_back(t);   // leave the card's other users their room
     }
     const int64_t kWarmMax = warm_t.back();
     const size_t wb = (size_t) std::max(N16 * K16, HD * E) * 2, xb = (size_t) kWarmMax * std::max(K16, E) * 2,
@@ -370,43 +383,60 @@ bool Gemm::prepare_handle(std::string& err) {
 }
 
 void Gemm::warm_ple_products(int64_t rows) {
-    static std::mutex mu;
-    static std::set<std::pair<int, int64_t>> done;
-    static std::vector<std::future<void>> pending;
     int dev = 0;
-    cudaGetDevice(&dev);
-    if (rows <= 0) return;
-    const int64_t E = basalt::kernels::ple_n_embd(), HD = basalt::kernels::ple_hc_dim();
-    std::lock_guard<std::mutex> lk(mu);
-    if (!done.insert({dev, rows}).second) return;
-    pending.push_back(std::async(std::launch::async, [dev, rows, E, HD] {
-        cudaSetDevice(dev);
-        cublasHandle_t h = nullptr;
-        cudaStream_t st = nullptr;
-        uint8_t* tmp = nullptr;
-        const size_t wb = (size_t) std::max(HD, E) * E * 2, xb = (size_t) rows * E * 2, yb = (size_t) rows * std::max(HD, E) * 4,
-                     wsb = 32u << 20;   // the prompt path's cuBLAS workspace (GEMM_WS)
-        if (cublasCreate(&h) == CUBLAS_STATUS_SUCCESS && cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking) == cudaSuccess &&
-            cudaMalloc((void**) &tmp, wb + xb + yb + wsb) == cudaSuccess) {
-            void *W = tmp, *X = tmp + wb, *ws = tmp + wb + xb + yb;
-            float* Y = (float*) (tmp + wb + xb);
-            const float alpha = 1.0f, beta = 0.0f;
-            cudaMemsetAsync(tmp, 0, wb + xb, st);
-            cublasSetStream(h, st);
-            cublasSetWorkspace(h, ws, wsb);
-            for (const int64_t n : {HD, E})
-                cublasGemmEx(h, CUBLAS_OP_T, CUBLAS_OP_N, (int) n, (int) rows, (int) E, &alpha, W, CUDA_R_16BF, (int) E, X,
-                             CUDA_R_16BF, (int) E, &beta, Y, CUDA_R_32F, (int) n, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
-            cudaStreamSynchronize(st);
-        }
-        if (h != nullptr) cublasDestroy(h);
-        if (st != nullptr) cudaStreamDestroy(st);
-        if (tmp != nullptr) cudaFree(tmp);
+    if (cudaGetDevice(&dev) != cudaSuccess) {
         (void) cudaGetLastError();
-    }));
+        return;
+    }
+    const int64_t E = basalt::kernels::ple_n_embd(), HD = basalt::kernels::ple_hc_dim();
+    auto query_free = [](size_t& free_b) -> bool {
+        size_t total_b = 0;
+        if (basalt::core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) {
+            (void) cudaGetLastError();
+            return false;
+        }
+        return true;
+    };
+    ple_warm_gate().try_schedule(dev, rows, E, HD, query_free, [dev, rows, E, HD](const detail::PleWarmPlan& plan) {
+        return std::async(std::launch::async, [dev, rows, E, HD, plan] {
+            if (cudaSetDevice(dev) != cudaSuccess) {
+                (void) cudaGetLastError();
+                return;
+            }
+            size_t free_b = 0, total_b = 0;
+            if (basalt::core::gpu_mem_info(&free_b, &total_b) != cudaSuccess ||
+                !detail::ple_warm_fits(free_b, plan.need_bytes)) {
+                (void) cudaGetLastError();
+                return;
+            }
+            cublasHandle_t h = nullptr;
+            cudaStream_t st = nullptr;
+            uint8_t* tmp = nullptr;
+            if (cublasCreate(&h) == CUBLAS_STATUS_SUCCESS &&
+                cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking) == cudaSuccess &&
+                cudaMalloc((void**) &tmp, plan.alloc_bytes) == cudaSuccess) {
+                void *W = tmp, *X = tmp + plan.wb, *ws = tmp + plan.wb + plan.xb + plan.yb;
+                float* Y = (float*) (tmp + plan.wb + plan.xb);
+                const float alpha = 1.0f, beta = 0.0f;
+                cudaMemsetAsync(tmp, 0, plan.wb + plan.xb, st);
+                cublasSetStream(h, st);
+                cublasSetWorkspace(h, ws, plan.wsb);
+                for (const int64_t n : {HD, E})
+                    cublasGemmEx(h, CUBLAS_OP_T, CUBLAS_OP_N, (int) n, (int) rows, (int) E, &alpha, W, CUDA_R_16BF,
+                                 (int) E, X, CUDA_R_16BF, (int) E, &beta, Y, CUDA_R_32F, (int) n,
+                                 CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+                cudaStreamSynchronize(st);
+            }
+            if (h != nullptr) cublasDestroy(h);
+            if (st != nullptr) cudaStreamDestroy(st);
+            if (tmp != nullptr) cudaFree(tmp);
+            (void) cudaGetLastError();
+        });
+    });
 }
 
 Gemm::~Gemm() {
+    ple_warm_gate().drain();
     const core::OnDevice od(device_);
     if (handle_) cublasDestroy((cublasHandle_t) handle_);
     if (lt_) cublasLtDestroy((cublasLtHandle_t) lt_);
@@ -432,6 +462,8 @@ bool Gemm::init_external(void* stream, uint16_t* scratch, int64_t scratch_elems,
     handle_ = h;
     stream_ = stream;
     external_ = true;
+    // the workspace after the stream: cublasSetStream resets a handle to the default pool, which this model's start
+    // shrinks (ModelAdapter::blas_own_workspaces)
     note(cublasSetStream(h, (cudaStream_t) stream), "cublasSetStream");
     workspace_ = workspace;
     ws_bytes_ = ws_bytes;
@@ -464,7 +496,8 @@ bool Gemm::init(void* stream, int64_t scratch_elems, std::string& err) {
     handle_ = h;
     stream_ = stream;
     note(cublasSetStream(h, (cudaStream_t) stream), "cublasSetStream");
-    // A fixed workspace so the handle never allocates on the way (and graphs could capture it later).
+    // A fixed workspace so the handle never allocates on the way (and graphs could capture it later), set after the
+    // stream (cublasSetStream resets a handle to the default pool, see init_external).
     const size_t ws = 32u << 20;
     if (const cudaError_t e = cudaMalloc(&workspace_, ws); e != cudaSuccess) {
         err = std::string("prefill gemm: workspace of 32 MiB: ") + cudaGetErrorString(e);
@@ -509,31 +542,19 @@ void Gemm::product(int type, const uint16_t* X, const uint16_t* W, float* Y, int
             if (bc.first != nullptr &&
                 cublasLtMatmulAlgoCheck((cublasLtHandle_t) lt_, p.op, p.a, bc.first, bc.second, bc.second, &p.algo, &chk) ==
                     CUBLAS_STATUS_SUCCESS) {
-                const cublasStatus_t st = cublasLtMatmul((cublasLtHandle_t) lt_, p.op, &alpha, W, p.a, X, bc.first, &beta, Y,
-                                                          bc.second, Y, bc.second, &p.algo, workspace_, ws_bytes_,
-                                                          (cudaStream_t) stream_);
-                if (st == CUBLAS_STATUS_SUCCESS) return;
-                // a pinned algorithm the driver refuses for this launch is not fatal: the generic product below has the
-                // same contract (it is only slower), so the prompt completes and the log names the case.
-                basalt::log::warn("basalt", "prefill gemm: cublasLtMatmul: cuBLAS status %d at T=%lld N=%lld K=%lld "
-                                  "ldy=%lld ws=%zu need=%zu; the generic product runs it",
-                                  (int) st, (long long) T, (long long) N, (long long) K, (long long) ldy,
-                                  (size_t) ws_bytes_, (size_t) p.need_ws);
+                ck(cublasLtMatmul((cublasLtHandle_t) lt_, p.op, &alpha, W, p.a, X, bc.first, &beta, Y, bc.second, Y, bc.second,
+                                  &p.algo, workspace_, ws_bytes_, (cudaStream_t) stream_),
+                   "cublasLtMatmul");
+                return;
             }
             warn_width_fallback(p, T, N, K);
         }
     }
     // Column-major view: Y^T[N, T] = W[N, K] (stored K x N col-major, transposed) . X^T[K, T].
-    const cublasStatus_t st = cublasGemmEx((cublasHandle_t) handle_, CUBLAS_OP_T, CUBLAS_OP_N, (int) N, (int) T, (int) K, &alpha, W,
+    ck(cublasGemmEx((cublasHandle_t) handle_, CUBLAS_OP_T, CUBLAS_OP_N, (int) N, (int) T, (int) K, &alpha, W,
                     (cudaDataType_t) type, (int) K, X, (cudaDataType_t) type, (int) K, &beta, Y, CUDA_R_32F, (int) ldy,
-                    CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
-    if (st != CUBLAS_STATUS_SUCCESS) {
-        basalt::log::error("basalt", "prefill gemm: %s: cuBLAS status %d at T=%lld N=%lld K=%lld ldy=%lld type=%d "
-                           "X=%p(%%%d) W=%p(%%%d) Y=%p(%%%d) beta=%g", what, (int) st, (long long) T, (long long) N,
-                           (long long) K, (long long) ldy, type, (const void*) X, (int) ((uintptr_t) X % 16),
-                           (const void*) W, (int) ((uintptr_t) W % 16), (void*) Y, (int) ((uintptr_t) Y % 16), beta);
-        std::exit(1);
-    }
+                    CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT),
+       what);
 }
 
 void Gemm::i8_multi(const uint16_t* X, int x_type, int64_t T, int64_t K, const I8Out* outs, int n, prefill::i8::Epilogue epi) {

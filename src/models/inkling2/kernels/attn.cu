@@ -1467,14 +1467,12 @@ struct FusedSmem {
     float pacc[kGroup][kHeadDim];
 };
 
-#if BASALT_CUDA_CC >= 90
 #define INK_CLUSTER_DIMS   // no cluster attribute below compute capability 9.0; the kernel traps if it is ever launched
 
 template <bool FP8, bool INT8, int ROWS, bool NVFP4 = false>
 __global__ void INK_CLUSTER_DIMS __launch_bounds__(kWarps * 32) attn_fused_kernel(AttnPrep pa, AttnArgs a) {
     __trap();
 }
-#endif  // BASALT_CUDA_CC >= 90
 
 // the current device has thread-block clusters (compute capability 9.0+), per device
 bool cluster_device() {
@@ -2016,7 +2014,6 @@ void attention_decode_int8_test_set_slices(int slices) {
 
 void attention_window(const AttnPrep& pa, const AttnArgs& a, int rows, int64_t max_keys, void* scratch, void* stream) {
     if (rows <= 0) return;
-#if BASALT_CUDA_CC >= 90
     const int fused_splits = (int) std::max<int64_t>(1, (max_keys + kUnit - 1) / kUnit);
     if (!a.int8 || rows > kFusedRows || fused_splits > kClusterSplits || a.q8 == nullptr || a.seg.at.n > 0 ||
         a.seg.at_d != nullptr || !cluster_device() || mma_decode(a, rows, max_keys)) {
@@ -2059,10 +2056,6 @@ void attention_window(const AttnPrep& pa, const AttnArgs& a, int rows, int64_t m
         else bk::launch_pdl(attn_fused_kernel<false, false, 3>, grid, dim3(kWarps * 32), sizeof(FusedSmem<3>), s, pa, a);
     }
     check("attention_window");
-#else
-    decode_prepare(pa, rows, stream);
-    attention_decode(a, rows, max_keys, scratch, nullptr, stream);
-#endif
 }
 
 }  // namespace basalt::models::inkling2

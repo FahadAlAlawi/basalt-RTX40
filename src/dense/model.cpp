@@ -18,7 +18,6 @@
 #include "basalt/vision/mmproj.hpp"
 
 #include <algorithm>
-#include <atomic>
 #include <cstdlib>
 
 namespace basalt::dense {
@@ -456,9 +455,6 @@ void Model::vision_detach() {
     enc_bytes = 0;
 }
 
-// Ada fork: this build is sm_89 alone, so the card never has the FP4 block-scaled tensor cores (12.0+).
-bool fp4_tensor_cores() { return false; }
-
 // A routed-expert model's dense matrices (Q8_0 blocks, which prompt chunks read through MMQ) as Q8 planes on the window gemm for
 // decode windows, which it reads in a fraction of MMQ's time: copies, made once the weights have landed (attach_drafter).  Other
 // models read the weights as they are.
@@ -640,6 +636,7 @@ bool Model::ready_products(std::string& err) {
         }
         prefill::mmq::load(l->type, l->rows);
     }
+    if (g.attn_layers() > 0) kernels::gqa_warmup();
     return true;
 }
 
@@ -653,7 +650,7 @@ bool Model::ensure_chunk(std::string& err) {
         const bool fits = pre_arena.reserve(chunk_bytes(gg, (size_t) rows));
         const bool fixed = split || prompt_split || rows <= kMinChunk;
         size_t free_b = 0, total_b = 0;
-        if (fits && (fixed || (cudaMemGetInfo(&free_b, &total_b) == cudaSuccess && free_b >= kChunkHeadroom))) break;
+        if (fits && (fixed || (basalt::core::gpu_mem_info(&free_b, &total_b) == cudaSuccess && free_b >= kChunkHeadroom))) break;
         if (fixed) {
             err = o.arch + ": out of device memory for the prompt workspaces";
             return false;
@@ -870,9 +867,7 @@ ModelPtr make_model(const Geometry& g, const Weights& w, const Options& o, std::
         basalt::log::info("basalt dense", "image encoder: %.2f GiB staged in page-locked RAM, on the card per request",
                           (double) m->encoder->weights_bytes() / 1073741824.0);
     }
-    // Ada fork: the chunk's grouped FP4 scratch is taken only where the FP4 tensor cores exist (constant false here,
-    // but the guard keeps the fork's decision in the code); upstream's dynamic window rows size the wmoe scratch.
-    if (g.moe_experts > 0 && (!moe_scratch(*m, m->moe_arena, m->moe, kMoeTile, fp4_tensor_cores()) ||
+    if (g.moe_experts > 0 && (!moe_scratch(*m, m->moe_arena, m->moe, kMoeTile, true) ||
                               !moe_scratch(*m, m->wmoe_arena, m->wmoe, (size_t) m->rows, false))) {
         err = o.arch + ": out of device memory for the routed experts' scratch";
         return nullptr;

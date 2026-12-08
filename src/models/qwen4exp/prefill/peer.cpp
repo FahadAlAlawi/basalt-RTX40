@@ -4,7 +4,6 @@
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/core/on_device.hpp"
-#include "basalt/models/qwen4exp/decode/layout.hpp"
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
@@ -80,7 +79,6 @@ uint64_t Prefill::peer_bytes(int64_t chunk, int peer_dev) {
 }
 
 bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
-    sync_dims(core::active_geometry());
     Impl& m = *impl_;
     if (peer == nullptr || !peer->valid()) { m.pp.reset(); return true; }
     // The peer takes the rows of the routed-only chunks (below stream_all_min()) up to kPeerSlowRows tokens

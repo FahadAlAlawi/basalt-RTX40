@@ -12,9 +12,7 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "basalt/platform/compiler.hpp"
 #include "basalt/platform/file.hpp"
-#include "../meta.hpp"
 #include "context.hpp"
-#include <cstdlib>
 #include "basalt/models/qwen4exp/decode/native_dense.hpp"
 #include "dense_i8.hpp"
 #include "../../../program/generate/run.hpp"
@@ -31,8 +29,6 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     basalt::core::ModelSources srcs;
     basalt::core::ModelFile model_file;
     bool dense_pack = false;   // no routed experts: none of the expert tiers, cache, pool or peers exist
-
-    int64_t heads_per_kv = 0;   // the QSA attention shape (8: the verify_attn fast path, other widths: the chunk/merge one)
     {
         std::string merr;
         if (!model_file.open(o.model, merr) || !model_file.load_meta(merr) || !model_file.register_gguf_view(merr)) {
@@ -48,12 +44,10 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
                 const basalt::GgufFile pack_meta(o.native_shards.front());
                 if (const std::string refused = geometry_from_meta(pack_meta, gm); !refused.empty())
                     return fatal_start_error(o.model + ": " + refused);
-                select_shape(gm);   // the pack's widths pick the compiled shape (kFlash/kMoe/kA3b) every kernel switches on
             } catch (const std::exception& e) {
                 return fatal_start_error(o.model + ": " + e.what());
             }
             dense_pack = gm.dense();
-            heads_per_kv = gm.n_head_kv > 0 ? gm.n_head / gm.n_head_kv : 0;
             if (dense_pack) {   // nothing of the expert machinery exists: its options mean nothing
                 o.expert_cache = 0;
                 o.no_pool = true;
@@ -79,12 +73,12 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
         // several cards or when --drafter mtp asks for it; --drafter dflash2 also takes the block drafter beside a peer
         const bool one_card = o.gpus.mode == basalt::program::GpuMode::One;
         const bool block = !srcs.dflash2.empty() && o.gpus.mode != basalt::program::GpuMode::Split &&
-                           (o.drafter == "dflash2" || ((o.drafter.empty() || o.drafter == "auto") && (one_card || !has_mtp)));
+                           (o.drafter == "dflash2" || (o.drafter.empty() && (one_card || !has_mtp)));
         if (o.drafter == "dflash2" && !block)
             return fatal_start_error(o.model + (srcs.dflash2.empty() ? " has no dflash2 section" : ": --drafter dflash2 runs without a layer split"));
         if (o.drafter == "mtp" && !has_mtp) return fatal_start_error(o.model + " has no MTP drafter");
-        o.dflash2 = block;
-        if (!block && has_mtp) o.mtp = o.model;
+        if (block) o.dflash2 = o.model;
+        else if (has_mtp) o.mtp = o.model;
         // the expert profile: the one --expert-profile names, else the engine's for this model when it has one
         uint64_t prof_bytes = 0;
         if (dense_pack) {
@@ -100,8 +94,17 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
             const std::string prof = basalt::platform::install_root() + "/data/profiles/" + key + ".prof";
             if (!key.empty() && basalt::platform::file_size(prof, prof_bytes) && prof_bytes > 0) o.expert_profile = prof;
             else {
-                basalt::log::info("basalt generate", "no expert profile for %s; using uniform round-robin initial placement",
-                                  key.empty() ? "this model" : key.c_str());
+                // serving runs every window through the verifier, which reads the VRAM expert tier the profile fills
+                if (o.serve)
+                    return fatal_start_error("no expert profile for " + (key.empty() ? std::string("this model") : key + " (" + prof + ")") +
+                                             ": serving fills the VRAM expert tier from one; pass --expert-profile FILE");
+                basalt::log::info("basalt generate", "no expert profile for %s", key.empty() ? "this model" : key.c_str());
+                if (o.resident_cpu_experts) {
+                    basalt::log::error("basalt generate", "expert profile not found: %s; ship data/profiles with the engine "
+                                       "(or pass --mmap-experts without --resident-experts)",
+                                       key.empty() ? "the model names no architecture or layer and expert counts" : prof.c_str());
+                    return 2;
+                }
             }
         }
         if (!hc_fp8) {   // the 8-bit hyper-connection copies
@@ -119,26 +122,12 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
                 for (const auto& kv : t->members) i8_names.insert(kv.first);
         // the prompt path's readers follow the forms the pack holds: int8 rows (dense_i8) or native GGUF blocks for the
         // dense projections; FP8 rows (hc_fp8), int8 rows or BF16 matrices for the hyper-connections
-        if (const char* dbg = std::getenv("BASALT_DEBUG_I8")) {   // TEMP: which int8 copies the pack lists
-            if (dbg[0] == '1') {
-                std::string joined;
-                for (const std::string& n : i8_names) joined += (joined.empty() ? "" : ", ") + n;
-                basalt::log::info("basalt generate", "dense_i8 lists %zu: %s", i8_names.size(), joined.c_str());
-            }
-        }
         const auto holds = [&](const char* tail) {
             for (const std::string& n : i8_names)
                 if (n.ends_with(tail)) return true;
             return false;
         };
-        // The prompt path picks one form for every dense projection: the int8 copies when the pack holds them for every
-        // projection the gdn and qsa layers read, native GGUF blocks otherwise (a pack with only some copies - the UD and
-        // Swift packs hold attn_output/ssm_out but not attn_qkv - would otherwise demand a copy that is not there).
-        bool all_dense_i8 = true;
-        for (const char* t : {"attn_qkv.weight", "attn_gate.weight", "attn_q.weight", "attn_k.weight", "attn_v.weight",
-                              "attn_output.weight", "ssm_out.weight"})
-            all_dense_i8 = all_dense_i8 && holds(t);
-        o.native_dense = !all_dense_i8;
+        o.native_dense = !holds("attn_output.weight") && !holds("ssm_out.weight");
         o.hc_bf16 = !hc_fp8 && !holds("hc_attn_down.weight");
         basalt::core::NativeDense::set_served_elsewhere(std::move(i8_names));
     }
@@ -256,16 +245,6 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     basalt::core::qsa_set_kv_k8v5(o.kv == "k8v5");     // K8V5: rotated Q8_0 K + rotated Q5_1 V, 928 B/cell
     if (const auto code = cli::validate_kv_streaming(o)) return *code;
     basalt::core::qsa_set_kv_resident(o.kv_resident);
-    if (o.serve && o.native_dense && heads_per_kv != 8 && (o.spec != 0 || o.dflash2 || !o.mtp.empty())) {
-        // A served native GGUF-block pack whose QSA shape is not the 8-heads-per-KV one (the 12-head Flash
-        // shape runs the chunk/merge batch attention) starts without speculation: with a drafter loaded, a
-        // batch window's non-home slot takes an all-NaN hyper-connection fold a dozen layers in and both
-        // chats degrade to repeats ('!!!!'), while the --spec 0 start serves them correctly (root cause
-        // open, see notes/ADA_STATUS.md). The G==8 shapes (Qwen4-35B-A3B) keep drafting: their batch rounds
-        // measured correct, and their spec-0 start faults elsewhere (qsa_block_topk_part) - both open items.
-        basalt::log::warn("basalt serve", "native GGUF-block pack (G!=8): starting without speculation (drafted batch rounds are broken for it, open item)");
-        o.spec = 0;
-    }
     const bool no_spec = cli::normalize_speculation_options(o);
     basalt::core::layer_set_shared_early(true);
     {
@@ -303,13 +282,12 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     {
         basalt::core::ModelGeometry g0;
         try {
-            basalt::GgufFile model_gguf(o.native_shards.front());
-            g0 = basalt::models::qwen4exp::geometry_from_gguf(model_gguf);
-            g0.hc_bf16 = o.hc_bf16;             // the hyper-connection form the pack holds
-            g0.native_dense = o.native_dense;   // the dense projections' form
-            basalt::core::set_active_geometry(g0);   // the PLE and GDN kernels read it (layout.cpp); the prompt peer too
+            const basalt::GgufFile pack_meta(o.native_shards.front());
+            const std::string refused = geometry_from_meta(pack_meta, g0);
+            if (!refused.empty()) return fatal_start_error(o.model + ": " + refused);
+            select_shape(g0);
         } catch (const std::exception& e) {
-            return fatal_start_error(std::string("reading geometry: ") + e.what());
+            return fatal_start_error(o.model + ": " + e.what());
         }
         if (g0.dense()) {   // no experts: an empty layout, and none of the checks and the report below
             basalt::kernels::cpu::expert_layout_none(g0.n_layers);
@@ -408,6 +386,22 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
             o.pcie_frac = base;
             basalt::log::warn("basalt generate", "PCIe probe failed -> pcie_frac default %.2f", base);
         }
+    }
+    // a server on one card: the adaptive round's swaps follow the probed link (their copies share it with the windows)
+    if (o.serve && !o.adapt_swaps_given && !(o.peer_device >= 1 || split_mode) && main_link_gbps > 0.0) {
+        const int swaps = adapt_swaps_for_gbps(main_link_gbps, o.adapt_swaps, 8);
+        if (swaps != o.adapt_swaps)
+            basalt::log::info("basalt generate", "adaptive tier: at most %d swaps a round (%.1f GB/s link)", swaps, main_link_gbps);
+        o.adapt_swaps = swaps;
+    }
+    // one card: the chunk size from which every expert streams follows the probed link (a second card keeps its own)
+    if (!(o.peer_device >= 1 || split_mode) && main_link_gbps > 0.0) {
+        const int64_t sam = stream_all_min_for_gbps(main_link_gbps, basalt::prefill::Prefill::kStreamAllMinDefault,
+                                                    basalt::prefill::Prefill::kStreamAllMinCap);
+        basalt::prefill::Prefill::set_stream_all_min(sam);
+        if (sam != basalt::prefill::Prefill::kStreamAllMinDefault)
+            basalt::log::info("basalt generate", "prompt chunks stream every expert from %lld tokens on (%.1f GB/s link)",
+                              (long long) sam, main_link_gbps);
     }
     if (!dense_pack && basalt::platform::kX86 && !basalt::kernels::cpu::cpu_avx512_ok())
         basalt::log::warn("basalt generate", "this CPU has no AVX-512: the expert kernels run on %s "

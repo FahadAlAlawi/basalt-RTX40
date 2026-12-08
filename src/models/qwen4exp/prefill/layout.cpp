@@ -6,7 +6,6 @@
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
 #include "basalt/models/qwen4exp/kernels/ngram.hpp"
-#include "basalt/models/qwen4exp/kernels/loop_adapter.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/models/qwen4exp/geometry.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
@@ -17,6 +16,7 @@
 #include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_decode_attn.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_prompt_attn.hpp"
+#include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
 #include "basalt/models/qwen4exp/prefill/gemm.hpp"
 #include "basalt/models/qwen4exp/prefill/moe_fused.hpp"
 #include "basalt/models/qwen4exp/prefill/moe_fused_iq.hpp"
@@ -119,36 +119,37 @@ uint64_t hc_set_bytes(size_t T, bool hc_bf16, uint64_t moe_bytes) {
 // The QSA layer's rows in BF16 and the attention without an FP32 output: the default int8 / FP16 KV (no rotation, no
 // hybrid, no Q4 or K8V5 pools) on the union kernels' geometry.  The other KV forms keep the FP32 rows and the decode
 // kernels' fallbacks.
-// Ada fork: this tree's qsa() has only the FP32 rows' implementation (split_q/rms_rows/rope on m.Qf/m.q, qsa_
-// prompt_attn_batch into the FP32 m.attn, gate_attn): the merge kept the BF16 carve but its union-attention caller
-// side did not come over, so a BF16 layout leaves m.Qf/m.q null and the first real prefill window faults on the
-// null rows (illegal access, reported where the stream is next checked: qsa_block_topk_part).  The carve and the
-// sizing paths share this one predicate, so refusing it here keeps both consistent; flip this flag only together
-// with upstream's BF16 attention epilogue (qsa_prompt_attn_union_bf16, qsa_prompt_union.cu).
-constexpr bool kPrefillBf16Rows = false;
 bool qsa_bf16_layout(const core::SessionState& ss, const basalt::kernels::QsaShapes& s, int64_t cap) {
-    if (!kPrefillBf16Rows) return false;
     const core::QsaState& q = ss.qsa_states[ss.qsa_primary()];
     return !q.kv_rot && !q.kv_hybrid && !q.kv_q4 && !q.kv_k8v5 && s.head_dim == 256 && s.n_head == 8 * s.n_head_kv &&
            s.n_head_kv <= 8 && s.idx_block == 4 && cap > 0 && cap <= 4 * 513;
 }
-// the bytes of `attn` on the BF16 path: the union tiles and the partitioned select's candidates
-uint64_t qsa_attn_bytes(size_t T) {
-    return std::max<uint64_t>((uint64_t) T * ZV * sizeof(uint16_t), basalt::kernels::qsa_prompt_union_scratch_bytes((int64_t) T) + 512);
+// The bytes of `attn`: the attention's FP32 rows, or on the BF16 path (`bf`) the union tiles; in both the partitioned
+// select's candidates, of at least kSelectSlice queries at the capacity's depth.  A short chunk at a long context
+// then selects in full launches (that many queries of more than 16 partitions fill a card) instead of a few queries
+// at a time.
+constexpr int64_t kSelectSlice = 64;
+uint64_t qsa_attn_bytes(size_t T, int64_t max_blocks, bool bf) {
+    const uint64_t rows = bf ? std::max<uint64_t>((uint64_t) T * ZV * sizeof(uint16_t),
+                                                   basalt::kernels::qsa_prompt_union_scratch_bytes((int64_t) T) + 512)
+                             : (uint64_t) T * ZV * sizeof(float);
+    return std::max(rows, basalt::kernels::qsa_block_topk_part_scratch_bytes(std::min<int64_t>((int64_t) T, kSelectSlice),
+                                                                              max_blocks));
 }
 uint64_t qsa_set_bytes(size_t T, int64_t cap, int64_t max_blocks, int64_t sel_batch, int64_t attn_batch,
                        const basalt::kernels::QsaShapes& s, bool bf) {
     Alloc a; a.count_only = true; bool ok = true;
     if (bf) {
         a.take<uint16_t>(T * 512, ok); a.take<uint16_t>(T * 512, ok); a.take<uint16_t>(T * 2 * ZV, ok); a.take<uint16_t>(T * ZV, ok);
-        a.take<float>(T * IDXD, ok); a.take<float>(T * IDXQ, ok); a.take<uint8_t>(qsa_attn_bytes(T), ok);
+        a.take<float>(T * IDXD, ok); a.take<float>(T * IDXQ, ok); a.take<uint8_t>(qsa_attn_bytes(T, max_blocks, true), ok);
         a.take<uint16_t>(T * ZV, ok);
         a.take<int32_t>(T * (size_t) cap, ok);
         a.take<float>((size_t) sel_batch * (size_t) max_blocks, ok);
         return a.used;
     }
     a.take<float>(T * 512, ok); a.take<float>(T * 512, ok); a.take<float>(T * 2 * ZV, ok); a.take<float>(T * ZV, ok);
-    a.take<float>(T * IDXD, ok); a.take<float>(T * IDXQ, ok); a.take<float>(T * ZV, ok); a.take<uint16_t>(T * ZV, ok);
+    a.take<float>(T * IDXD, ok); a.take<float>(T * IDXQ, ok); a.take<uint8_t>(qsa_attn_bytes(T, max_blocks, false), ok);
+    a.take<uint16_t>(T * ZV, ok);
     a.take<int32_t>(T * (size_t) cap, ok);
     a.take<float>((size_t) sel_batch * (size_t) max_blocks, ok);
     a.take<float>((size_t) attn_batch * basalt::kernels::qsa_decode_attn_scratch_floats(cap, s), ok);
@@ -347,19 +348,6 @@ bool Prefill::carve(size_t T, void* alloc) {
     m.grs = o.take<float>(T * HC, ok);   // the row scales: written by the hc read, read by the next mix
     m.mixed = o.take<float>(T * N, ok); m.mixed_bf = o.take<uint16_t>(T * N, ok);
     m.mixed_h = o.take<uint16_t>(T * N, ok); m.bo = o.take<uint16_t>(T * N, ok);
-    if (basalt::kernels::loop_adapter().loaded()) {
-        // Looped-Qwen4 scratch: the anchor/m0/mprev/delta rows are T x D floats, the entry pass's BF16 matrix is
-        // T x 2D (the mixer's T x D fits it), the bottleneck T x rank, and the two row-scale banks T x HC each.
-        const size_t rk = (size_t) basalt::kernels::loop_adapter().rank();
-        m.loop_anchor = o.take<float>(T * D, ok);
-        m.loop_mprev = o.take<float>(T * D, ok);
-        m.loop_m0 = o.take<float>(T * D, ok);
-        m.loop_delta = o.take<float>(T * D, ok);
-        m.loop_rms = o.take<float>(2 * T * HC, ok);
-        m.loop_cat16 = o.take<uint16_t>(T * 2 * D, ok);
-        m.loop_mid = o.take<float>(T * rk, ok);
-        m.loop_mid16 = o.take<uint16_t>(T * rk, ok);
-    }
     m.steps_dev = o.take<int32_t>(T * basalt::kernels::kStepCount, ok);
     // the int8 image of a product's activations (prefill/i8_gemm.hpp), as wide as the widest product input
     m.act_i8 = o.take<uint8_t>(i8::plane_bytes((int64_t) T, D), ok);
@@ -421,15 +409,15 @@ bool Prefill::carve(size_t T, void* alloc) {
             m.Kb = b.take<uint16_t>(T * 512, ok); m.Vb = b.take<uint16_t>(T * 512, ok);
             m.Qfb = b.take<uint16_t>(T * 2 * ZV, ok); m.qb = b.take<uint16_t>(T * ZV, ok);
             m.idx_raw = b.take<float>(T * IDXD, ok); m.q_idx = b.take<float>(T * IDXQ, ok);
-            m.attn_bytes = qsa_attn_bytes(T);
+            m.attn_bytes = qsa_attn_bytes(T, m.max_blocks, true);
             m.attn = (float*) b.take<uint8_t>(m.attn_bytes, ok); m.attn_h = b.take<uint16_t>(T * ZV, ok);
             m.sel_ids = b.take<int32_t>(T * (size_t) m.cap, ok);
             m.sel_scores = b.take<float>((size_t) m.sel_batch * (size_t) m.max_blocks, ok);
         } else {
             m.Kc = b.take<float>(T * 512, ok); m.Vc = b.take<float>(T * 512, ok); m.Qf = b.take<float>(T * 2 * ZV, ok);
             m.q = b.take<float>(T * ZV, ok); m.idx_raw = b.take<float>(T * IDXD, ok); m.q_idx = b.take<float>(T * IDXQ, ok);
-            m.attn_bytes = (uint64_t) T * ZV * sizeof(float);
-            m.attn = b.take<float>(T * ZV, ok); m.attn_h = b.take<uint16_t>(T * ZV, ok);
+            m.attn_bytes = qsa_attn_bytes(T, m.max_blocks, false);
+            m.attn = (float*) b.take<uint8_t>(m.attn_bytes, ok); m.attn_h = b.take<uint16_t>(T * ZV, ok);
             m.sel_ids = b.take<int32_t>(T * (size_t) m.cap, ok);
             m.sel_scores = b.take<float>((size_t) m.sel_batch * (size_t) m.max_blocks, ok);
             m.attn_scratch = b.take<float>((size_t) m.attn_batch * basalt::kernels::qsa_decode_attn_scratch_floats(m.cap, s), ok);
@@ -463,7 +451,7 @@ bool Prefill::carve(size_t T, void* alloc) {
         // lends them - a write now would corrupt a resident expert)
         if (!m.mmq_ctx) m.mmq_ctx = std::make_unique<mmq::Context>();
     }
-    m.ring = ring_slots_layout(T);
+    m.ring = ring_slots(T);
     for (int i = 0; i < m.ring; ++i) {
         m.stage_dev[i] = o.take<uint8_t>((size_t) MAXBLOB(), ok);
         m.stage_live[i] = false;                        // a new buffer: nothing of an earlier layout to wait for
@@ -535,11 +523,6 @@ uint64_t Prefill::bytes_needed(const core::ModelGeometry& g, const core::Session
     // activations (the other hyper-connection rows live in the region).
     f(T * D);
     f(T * HC); f(T * HC); f(T * N); o.take<uint16_t>(T * N, ok); o.take<uint16_t>(T * N, ok); o.take<uint16_t>(T * N, ok);
-    if (basalt::kernels::loop_adapter().loaded()) {
-        const size_t rk = (size_t) basalt::kernels::loop_adapter().rank();
-        f(T * D); f(T * D); f(T * D); f(T * D); f(2 * T * HC);
-        o.take<uint16_t>(T * 2 * D, ok); f(T * rk); o.take<uint16_t>(T * rk, ok);
-    }
     o.take<int32_t>(T * basalt::kernels::kStepCount, ok);
     o.take<uint8_t>(i8::plane_bytes((int64_t) T, D), ok);
     if (g.native_dense) f(native_floats());
@@ -560,7 +543,7 @@ uint64_t Prefill::bytes_needed(const core::ModelGeometry& g, const core::Session
         o.take<uint8_t>(MMQ_GROUP * mp.gu_max + MMQ_TAIL, ok);
         o.take<uint8_t>(MMQ_GROUP * mp.d_max + MMQ_TAIL + MMQ_SCALES, ok);
     }
-    for (int i = 0; i < ring_slots_layout(T); ++i) o.take<uint8_t>((size_t) MAXBLOB(), ok);
+    for (int i = 0; i < ring_slots(T); ++i) o.take<uint8_t>((size_t) MAXBLOB(), ok);
     f(T * N);
     f((size_t) basalt::kernels::ple_hc_dim());
     basalt::kernels::KvHostPools stage;

@@ -6,6 +6,8 @@
 
 #include <cuda.h>
 
+#include <type_traits>
+
 namespace basalt::kernels {
 namespace fp8_tma {
 
@@ -26,34 +28,6 @@ EncodeFn encode_fn() {
     }();
     return f;
 }
-
-// The current device has TMA and the block-scaled mma (compute capability 9.0 and up), per device - the same
-// cached attribute check the prefill side's fp8_gemm.cu runs. Below it the TMA kernels' bodies trap, so every
-// launch site routes to the cp.async kernel instead.
-bool tma_device() {
-    static std::atomic<signed char> known[64];   // per device: 0 unknown, 1 no, 2 yes
-    int dev = 0;
-    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { (void) cudaGetLastError(); return true; }
-    signed char k = known[dev].load(std::memory_order_acquire);
-    if (k == 0) {
-        int major = 0;
-        if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) {
-            (void) cudaGetLastError();
-            return true;
-        }
-        k = major >= 9 ? 2 : 1;
-        known[dev].store(k, std::memory_order_release);
-    }
-    return k == 2;
-}
-
-// The same tile geometry as a plain (non-TMA) schedule. The cp.async kernel has no producer warp: a TMA schedule's
-// extra 32 threads would compute a garbage warp and store it over a neighbouring tile, so below compute capability
-// 9.0 the launch sites run these mirrors on launch_fp8_a8_mma - same tiers, same K order, no TMA.
-template <class T>
-using PlainOf = Fp8A8MmaSchedule<T::kBlockTokens, T::kBlockRows, T::kBlockK, T::kWarpsTokens, T::kWarpsRows,
-                                 T::kStages, T::kMinBlocksPerSm, T::kWeightCache, T::kActivationCache,
-                                 T::kFragmentPipeline, T::kRaster, T::kRasterGroupRows>;
 }  // namespace
 
 TmaMap fp8_tma_map(const std::uint8_t* pointer, int rows, int k, int block_rows, int block_k) {
@@ -140,26 +114,24 @@ struct LinearF32Output {
 using Thin = Fp8A8TmaMmaSchedule<32, 64, 128, 1, 2, 3, 2>;
 using Mid = Fp8A8TmaMmaSchedule<64, 128, 128, 2, 4, 3, 1>;
 using Bulk = Fp8A8TmaMmaSchedule<128, 128, 128, 2, 4, 2, 1>;
+// Bulk with exactly 256 rows into FP32 (the hyper-connection down product): 64-token tiles on four consumer warps, two
+// CTAs a SM, a token tile's two row tiles launched next to each other (the second can find the activations in L2); the
+// same K order per output
+using Narrow = Fp8A8TmaMmaSchedule<64, 128, 128, 1, 4, 2, 2, Fp8MmaRaster::RowFast>;
 
 template <class Output>
 void gemm(const Fp8A8Gemm& g, Output out, cudaStream_t s) {
     const Fp8A8Operands p{g.x, g.x_scales, g.w, reinterpret_cast<const __nv_bfloat16*>(g.w_scales), g.rows, g.k, g.tokens};
-    if (!tma_device()) {
-        // Below compute capability 9.0: the same tile tiers on the cp.async kernel (no TMA, no block-scaled mma;
-        // mma_fp8_e4m3 decodes to f16 there - exact, and the row scales still apply after the MMA).
-        if (g.tokens <= 32 || g.rows % 128 != 0)
-            launch_fp8_a8_mma<PlainOf<Thin>>(p, out, LinearIdentityEpilogue{}, s);
-        else if (g.tokens <= 256)
-            launch_fp8_a8_mma<PlainOf<Mid>>(p, out, LinearIdentityEpilogue{}, s);
-        else
-            launch_fp8_a8_mma<PlainOf<Bulk>>(p, out, LinearIdentityEpilogue{}, s);
-        return;
-    }
     if (g.tokens <= 32 || g.rows % 128 != 0)
         launch_fp8_a8_tma_mma<Thin>(p, out, LinearIdentityEpilogue{}, s);
     else if (g.tokens <= 256)
         launch_fp8_a8_tma_mma<Mid>(p, out, LinearIdentityEpilogue{}, s);
-    else
+    else if constexpr (std::is_same_v<Output, LinearF32Output>) {
+        if (g.rows == 256)
+            launch_fp8_a8_tma_mma<Narrow>(p, out, LinearIdentityEpilogue{}, s);
+        else
+            launch_fp8_a8_tma_mma<Bulk>(p, out, LinearIdentityEpilogue{}, s);
+    } else
         launch_fp8_a8_tma_mma<Bulk>(p, out, LinearIdentityEpilogue{}, s);
 }
 
@@ -205,10 +177,7 @@ void fp8_a8_swiglu_bf16(const Fp8A8Gemm& g, std::uint16_t* y, void* stream_) {
     }
     const auto launch = [&]<class Schedule> {
         using S = Schedule;
-        if (tma_device())
-            launch_fp8_a8_tma_mma<S>(p, out, SwiGluTokenMajorMmaEpilogue{}, stream, nullptr, SwiGluTokenMajorMmaRows<S>{});
-        else
-            launch_fp8_a8_mma<PlainOf<S>>(p, out, SwiGluTokenMajorMmaEpilogue{}, stream, SwiGluTokenMajorMmaRows<PlainOf<S>>{});
+        launch_fp8_a8_tma_mma<S>(p, out, SwiGluTokenMajorMmaEpilogue{}, stream, nullptr, SwiGluTokenMajorMmaRows<S>{});
     };
     if (g.tokens <= 256)
         launch.template operator()<Fp8A8TmaMmaSchedule<32, 64, 128, 2, 2, 2, 2>>();
@@ -228,15 +197,6 @@ void fp8_a8_shared_down_f32(const Fp8A8Gemm& g, const float* beta, const float* 
     if (g.tokens <= 64) {
         using S = Fp8A8T16R64K128;
         launch_fp8_a8_mma<S>(p, out, SharedA8Epilogue{}, stream);
-    } else if (!tma_device()) {
-        // Below compute capability 9.0: the same tiers on the cp.async kernel.
-        if (g.tokens <= 256) {
-            using S = PlainOf<Fp8A8TmaMmaSchedule<32, 64, 128, 1, 4, 2, 2>>;
-            launch_fp8_a8_mma<S>(p, out, SharedA8Epilogue{}, stream);
-        } else {
-            using S = PlainOf<Fp8A8TmaMmaSchedule<64, 128, 128, 2, 4, 2, 2>>;
-            launch_fp8_a8_mma<S>(p, out, SharedA8Epilogue{}, stream);
-        }
     } else if (g.tokens <= 256) {
         using S = Fp8A8TmaMmaSchedule<32, 64, 128, 1, 4, 2, 2>;
         launch_fp8_a8_tma_mma<S>(p, out, SharedA8Epilogue{}, stream, nullptr);
