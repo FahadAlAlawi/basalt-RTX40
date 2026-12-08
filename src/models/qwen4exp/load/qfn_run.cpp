@@ -30,7 +30,8 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     std::string& ppl_out = o.ppl_out;
     basalt::core::ModelSources srcs;
     basalt::core::ModelFile model_file;
-    bool dense_pack = false;   // no routed experts: none of the expert tiers, cache, pool or peers exist
+    bool dense_pack = false;   // no routed experts: none of the expert tiers, cache, pool or peers exist
+
     int64_t heads_per_kv = 0;   // the QSA attention shape (8: the verify_attn fast path, other widths: the chunk/merge one)
     {
         std::string merr;
