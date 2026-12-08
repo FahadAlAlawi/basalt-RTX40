@@ -127,7 +127,7 @@ For model-specific information, see the [Models documentation](docs/models/index
 Get Basalt-RTX40 running on your machine in a few steps.
 
 ### 1. Download
-Download [Basalt-RTX40 v0.3.3](https://github.com/FahadAlAlawi/basalt-RTX40/releases/tag/Basalt-RTX40-v0.3.3) - the current supported release, for Windows x64, Linux x64 and Linux arm64.
+Download [Basalt-RTX40 v0.3.5](https://github.com/FahadAlAlawi/basalt-RTX40/releases/tag/Basalt-RTX40-v0.3.5) - the current supported release, for Windows x64, Linux x64 and Linux arm64.
 Extract the downloaded archive to your preferred location.
 
 ### 2. Download a Model
