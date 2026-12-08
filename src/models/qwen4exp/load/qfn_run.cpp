@@ -30,7 +30,8 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     std::string& ppl_out = o.ppl_out;
     basalt::core::ModelSources srcs;
     basalt::core::ModelFile model_file;
-    bool dense_pack = false;   // no routed experts: none of the expert tiers, cache, pool or peers exist
+    bool dense_pack = false;   // no routed experts: none of the expert tiers, cache, pool or peers exist
+    int64_t heads_per_kv = 0;   // the QSA attention shape (8: the verify_attn fast path, other widths: the chunk/merge one)
     {
         std::string merr;
         if (!model_file.open(o.model, merr) || !model_file.load_meta(merr) || !model_file.register_gguf_view(merr)) {
@@ -51,6 +52,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
                 return fatal_start_error(o.model + ": " + e.what());
             }
             dense_pack = gm.dense();
+            heads_per_kv = gm.n_head_kv > 0 ? gm.n_head / gm.n_head_kv : 0;
             if (dense_pack) {   // nothing of the expert machinery exists: its options mean nothing
                 o.expert_cache = 0;
                 o.no_pool = true;
@@ -253,12 +255,14 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     basalt::core::qsa_set_kv_k8v5(o.kv == "k8v5");     // K8V5: rotated Q8_0 K + rotated Q5_1 V, 928 B/cell
     if (const auto code = cli::validate_kv_streaming(o)) return *code;
     basalt::core::qsa_set_kv_resident(o.kv_resident);
-    if (o.serve && o.native_dense && (o.spec != 0 || o.dflash2 || !o.mtp.empty())) {
-        // A served native GGUF-block pack starts without speculation: with a drafter loaded, a batch window's
-        // non-home slot takes an all-NaN hyper-connection fold a dozen layers in and both slots degrade to
-        // repeats, while the --spec 0 start serves them correctly (root cause open, see notes/ADA_STATUS.md;
-        // int8-copy packs, single-slot runs and the CLI generate path keep their drafting).
-        basalt::log::warn("basalt serve", "native GGUF-block pack: starting without speculation (drafted batch rounds are broken for it, open item)");
+    if (o.serve && o.native_dense && heads_per_kv != 8 && (o.spec != 0 || o.dflash2 || !o.mtp.empty())) {
+        // A served native GGUF-block pack whose QSA shape is not the 8-heads-per-KV one (the 12-head Flash
+        // shape runs the chunk/merge batch attention) starts without speculation: with a drafter loaded, a
+        // batch window's non-home slot takes an all-NaN hyper-connection fold a dozen layers in and both
+        // chats degrade to repeats ('!!!!'), while the --spec 0 start serves them correctly (root cause
+        // open, see notes/ADA_STATUS.md). The G==8 shapes (Qwen4-35B-A3B) keep drafting: their batch rounds
+        // measured correct, and their spec-0 start faults elsewhere (qsa_block_topk_part) - both open items.
+        basalt::log::warn("basalt serve", "native GGUF-block pack (G!=8): starting without speculation (drafted batch rounds are broken for it, open item)");
         o.spec = 0;
     }
     const bool no_spec = cli::normalize_speculation_options(o);
