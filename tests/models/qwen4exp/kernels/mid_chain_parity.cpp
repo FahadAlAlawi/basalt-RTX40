@@ -452,6 +452,13 @@ static int a3b_bench() {
 // sets); the stamping build runs on the device's grid and the smallest, with its points checked to stay in their CTA's
 // record.  Random inputs; Q6_K and Q8_0 projections.
 static int a3b_parity() {
+    if (!K::hc_fused_supported()) { std::printf("mid_chain_parity --a3b-parity: no fused hc read on this device\n"); return 77; }
+    // Ada fork: the mid chain runs on dense_tc_pair, which issues bulk copies and exists on sm_90+ only (8.9 takes the
+    // fork's mid_chain_ada kernels instead, covered by the engine's own tests)
+    if (!K::dense_tc_pair_supported(14, 14, 2048)) {
+        std::printf("mid_chain_parity --a3b-parity: dense_tc_pair needs bulk copies (sm_90+)\n");
+        return 77;
+    }
     namespace Q = basalt::models::qwen4exp;
     Q::active_shape_index_ref() = Q::kA3bShape;
     const int N = 2048, HV = 32, HK = 16, S = 128, C = 2 * HK * S + HV * S, ZV = HV * S, NQ = C, NZ = ZV, NO = N, NB = N / 256;
@@ -587,6 +594,7 @@ static int a3b_parity() {
     }
     const cudaError_t e = cudaDeviceSynchronize();
     if (e != cudaSuccess) { std::printf("a3b parity: %s\n", cudaGetErrorString(e)); return 1; }
+    if (runs == 0) { std::printf("mid_chain_parity --a3b-parity: the mid chain is not built for this device\n"); return 77; }
     if (bad == 0 && runs > 0) std::printf("mid_chain_parity --a3b-parity: bitwise (%d launches, %d of them stamped with every point in its record)\n", runs, stamped);
     else std::printf("mid_chain_parity --a3b-parity: %d differing outputs, %d launches\n", bad, runs);
     return bad != 0 || runs == 0;

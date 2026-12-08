@@ -137,7 +137,7 @@ __global__ void __launch_bounds__(HD) decode_merge_kernel(const float* part, int
     const int k = seg_of(row0, seg_n(segs), row), t = row - row0[k];
     const Range r = seg_range(segs, k);
     const float* p = part + ((int64_t) row * n_head + h) * gx * (HD + 2);
-    const int64_t chunks = (row_hi(r, t) + CHUNK - 1) / CHUNK - r.base;   // the row's chunks from the first split's
+    const int64_t chunks = (row_hi(r, t) + CHUNK - 1) / CHUNK - row_base_from(r, row_pos0(r));   // the row's chunks from the first split's
     const int used = (int) i64_max(1, i64_min((int64_t) gx, chunks));
     float m = kNeg;
     for (int b = 0; b < used; ++b) m = fmaxf(m, p[(int64_t) b * (HD + 2)]);

@@ -198,6 +198,17 @@ bool parity(const Case& c, cudaStream_t s) {
     cudaMemcpy(dw, w.data(), w.size(), cudaMemcpyHostToDevice);
     cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
     const auto lay = basalt::kernels::dense_tc_layout(c.type, c.n_in, c.n_out, dw);
+    {   // IQ3_S takes only the one-tile path, which issues bulk (TMA) copies: a card below 9.0 has no such layout
+        int dev = 0, major = 0;
+        cudaGetDevice(&dev);
+        cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
+        if (c.type == 21 && major < 9) {
+            std::printf("%-12s %5d x %5d  skipped: the IQ3_S one-tile path needs bulk copies (compute capability %.1f)\n",
+                        c.name, c.n_in, c.n_out, (double) major);
+            cudaFree(dw); cudaFree(xq); cudaFree(dx); cudaFree(yref); cudaFree(yt);
+            return true;
+        }
+    }
     if (!basalt::kernels::dense_tc_supported(c.type, c.n_in) ||
         !basalt::kernels::dense_tc_supported(c.type, c.n_in, c.n_out, dw) ||
         basalt::kernels::dense_tc_supported(c.type, c.n_in, c.n_out, nullptr) ||

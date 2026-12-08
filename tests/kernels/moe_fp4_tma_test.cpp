@@ -576,6 +576,15 @@ void print_hash(const char* name, const Run& r) {
 int main(int argc, char** argv) {
     int ndev = 0;
     if (cudaGetDeviceCount(&ndev) != cudaSuccess || ndev == 0) return 77;
+    {   // Ada fork: the TMA expert kernels exist on sm_90+ only (the prompt path falls back on 8.9)
+        int dev = 0, major = 0;
+        cudaGetDevice(&dev);
+        cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev);
+        if (major < 9) {
+            std::printf("moe_fp4_tma_test: the TMA kernels need sm_90+ (this device is %.1f)\n", (double) major);
+            return 77;
+        }
+    }
     const bool bench = argc > 1 && std::strcmp(argv[1], "--bench") == 0;
     if (!fp4::tma_fits(N, FF)) {
         std::printf("FAIL: %d / %d do not take the TMA kernels\n", N, FF);

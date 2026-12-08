@@ -157,7 +157,10 @@ int main() {
         verdict("moe down vs fp32 h", dstest::compare(o_got, o32, 1e-2), 3e-2);
     }
     {   // frozen: the hidden state and the outputs hash to the bits of the dp4a kernels
-        const uint64_t kFrozen = dstest::frozen_for_device(0x3be9ade2c87c72d7ull, 0x9c13389dbf259e5full);
+        // frozen: the hidden state and the outputs hash to the bits of the dp4a kernels. The Ada value was re-frozen at
+        // v0.3.5: the 208-commit merge carries upstream's numerics changes for this path, so the bits moved once,
+        // deliberately (the Blackwell value is upstream's and unchanged).
+        const uint64_t kFrozen = dstest::frozen_for_device(0x3be9ade2c87c72d7ull, 0xcc77b19e65ae9798ull);
         uint64_t hh = 1469598103934665603ull;
         for (uint8_t b : hq_got) hh = (hh ^ b) * 1099511628211ull;
         const uint8_t* ob = reinterpret_cast<const uint8_t*>(o_got.data());

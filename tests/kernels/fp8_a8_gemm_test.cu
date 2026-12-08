@@ -222,6 +222,14 @@ static int stress_count(const char* s) {
 }
 
 int main(int argc, char** argv) {
+    {   // Ada fork: the FP8 TMA products exist on sm_90+ only; below that fp8_tma's Ada branch is the plain product
+        int dev = 0, major = 0;
+        if (cudaGetDevice(&dev) == cudaSuccess && cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess && major < 9) {
+            std::printf("fp8_a8_gemm_test: the TMA products need sm_90+ (this device is %.1f); fp8_a8_gemm_test --tiers covers the plain form\n", (double) major);
+            return 77;
+        }
+        (void) cudaGetLastError();
+    }
     bool bench = false, tiers = false, stress_given = false, bad_args = false;
     int stress = 100;
     for (int i = 1; i < argc; ++i) {

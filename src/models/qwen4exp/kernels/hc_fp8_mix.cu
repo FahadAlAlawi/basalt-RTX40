@@ -1025,7 +1025,30 @@ bool hc_fp8_mix_has(const void* w) {
     return g_copies.count(w) != 0;
 }
 
+// The current device has TMA and the block-scaled mma (compute capability 9.0 and up), per device. The encoded route's
+// kernels are TMA-only; below 9.0 hc_fp8_mix_read refuses those reads and the callers' fallback carries them (the
+// stream route of <= kStreamColumns tokens has no TMA and always runs).
+bool tma_device() {
+    static std::atomic<signed char> known[64];   // per device: 0 unknown, 1 no, 2 yes
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess || dev < 0 || dev >= 64) { (void) cudaGetLastError(); return true; }
+    signed char k = known[dev].load(std::memory_order_acquire);
+    if (k == 0) {
+        int major = 0;
+        if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) {
+            (void) cudaGetLastError();
+            return true;
+        }
+        k = major >= 9 ? 2 : 1;
+        known[dev].store(k, std::memory_order_release);
+    }
+    return k == 2;
+}
+
 bool hc_fp8_mix_read(const HcFusedArgs& a, void* stream_) {
+    // Ada fork: the encoded route's kernels are TMA-based (sm_90+). Below that the callers' fallback carries the read;
+    // the stream route (<= kStreamColumns tokens) has no TMA and always runs.
+    if (a.T > kStreamColumns && !tma_device()) return false;
     const cudaStream_t stream = (cudaStream_t) stream_;
     Read r{};
     Mode mode{};
