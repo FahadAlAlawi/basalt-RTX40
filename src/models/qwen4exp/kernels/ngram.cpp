@@ -624,7 +624,7 @@ struct GatherPool {
         while (done.load() < n) std::this_thread::yield();
     }
 };
-GatherPool& gather_pool() { static GatherPool* p = new GatherPool; return *p; }
+[[maybe_unused]] GatherPool& gather_pool() { static GatherPool* p = new GatherPool; return *p; }
 }  // namespace
 
 bool PleTable::gather_rows(const uint32_t* rows, size_t n_tokens, float* out, std::string& err) {

@@ -12,7 +12,7 @@
 namespace basalt::core {
 using namespace verify_detail;
 
-bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, bool gs_split) {
+bool Verifier::WindowRecorder::gdn(int64_t, const LayerView& v, bool read_q8, bool gs_split) {
     using namespace basalt::kernels;
     const int n = T;
     const GdnGate gate_act = g.gdn_gate_silu ? GdnGate::Silu : GdnGate::Sigmoid;

@@ -35,7 +35,7 @@
 namespace basalt::prefill {
 namespace {
 
-void ck(cublasStatus_t s, const char* what) {
+[[maybe_unused]] void ck(cublasStatus_t s, const char* what) {
     if (s != CUBLAS_STATUS_SUCCESS) {
         basalt::log::error("basalt", "prefill gemm: %s: cuBLAS status %d", what, (int) s);
         std::exit(1);

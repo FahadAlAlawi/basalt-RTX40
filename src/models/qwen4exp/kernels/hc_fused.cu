@@ -247,14 +247,14 @@ __device__ __forceinline__ void mbar_wait(uint64_t* bar, unsigned ph) {
     (void) bar; (void) ph;
 #endif
 }
-__device__ __forceinline__ void mbar_arrive(uint64_t* bar) {
+[[maybe_unused]] __device__ __forceinline__ void mbar_arrive(uint64_t* bar) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
     asm volatile("mbarrier.arrive.shared::cta.b64 _, [%0];" ::"r"(smem_u32(bar)) : "memory");
 #else
     (void) bar;
 #endif
 }
-__device__ __forceinline__ void bulk_g2s(void* dst, const void* src, unsigned bytes, uint64_t* bar) {
+[[maybe_unused]] __device__ __forceinline__ void bulk_g2s(void* dst, const void* src, unsigned bytes, uint64_t* bar) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
     asm volatile("cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];"
                  ::"r"(smem_u32(dst)), "l"(src), "r"(bytes), "r"(smem_u32(bar)) : "memory");
@@ -263,7 +263,7 @@ __device__ __forceinline__ void bulk_g2s(void* dst, const void* src, unsigned by
 #endif
 }
 // A 2D tensor copy (box of the map) at element coordinates (x, y) into shared memory, completing on bar.
-__device__ __forceinline__ void tma_2d(void* dst, const CUtensorMap* map, int x, int y, uint64_t* bar) {
+[[maybe_unused]] __device__ __forceinline__ void tma_2d(void* dst, const CUtensorMap* map, int x, int y, uint64_t* bar) {
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
     asm volatile("cp.async.bulk.tensor.2d.shared::cta.global.tile.mbarrier::complete_tx::bytes [%0], [%1, {%2, %3}], [%4];"
                  ::"r"(smem_u32(dst)), "l"(reinterpret_cast<uint64_t>(map)), "r"(x), "r"(y), "r"(smem_u32(bar))
@@ -290,7 +290,7 @@ __device__ __forceinline__ void tma_4d(void* dst, const CUtensorMap* map, int x,
     (void) dst; (void) map; (void) x; (void) y; (void) z; (void) w; (void) bar;
 #endif
 }
-__device__ __forceinline__ void fence_proxy_async() { HC_SM90_ONLY(asm volatile("fence.proxy.async;" ::: "memory")); }
+[[maybe_unused]] __device__ __forceinline__ void fence_proxy_async() { HC_SM90_ONLY(asm volatile("fence.proxy.async;" ::: "memory")); }
 __device__ __forceinline__ void prefetch_l2(const void* p, size_t bytes) {   // 16-byte aligned, multiple of 16
 #if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
     const char* c = (const char*) p;
@@ -841,7 +841,7 @@ static_assert(128 + UPSC_B + HC * UPCM_SL * 4 + (UPCM_SL * UPGB8 > UPCM ? UPCM_S
 
 // Thread 0: the slice's 8-bit rows (32 slots per stream from column c0; slots past the slice hold other columns or
 // zeros) and their scales in up_smem's chunk layout, completing on bar.
-__device__ void hc_up_tma(UpSlice sl, char* smem, uint16_t* sc, const CUtensorMap* tm, uint64_t* bar, bool i8) {
+[[maybe_unused]] __device__ void hc_up_tma(UpSlice sl, char* smem, uint16_t* sc, const CUtensorMap* tm, uint64_t* bar, bool i8) {
     mbar_expect_tx(bar, UPCM + (i8 ? 0 : HC * UPCM_SL * SU8 * 2));
     tma_4d(smem, &tm[0], 0, sl.c0, 0, 0, bar);
     if (!i8) tma_3d(sc, &tm[1], 0, sl.c0, 0, bar);
@@ -1320,7 +1320,7 @@ __global__ void __launch_bounds__(THREADS, 1) hc_fused_kernel(const __grid_const
     if (!L.chain) pdl_wait();
     if (L.early == 2) pdl_launch_dependents();
     stamp<DBG>(dbg, b, 1, tid);
-    unsigned up_ph = 0, rt_ph = 0, dn_ph = 0, lo_ph = 0;
+    [[maybe_unused]] unsigned up_ph = 0, rt_ph = 0, dn_ph = 0, lo_ph = 0;
     while (item < it.end) {
         if (item < it.up) {
             const int d = item;

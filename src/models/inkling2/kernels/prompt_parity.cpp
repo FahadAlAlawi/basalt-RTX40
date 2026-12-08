@@ -989,7 +989,7 @@ float e2m1_round(float x) {
 }
 // a row as the FP4 experts round it, dequantized: token scale amax / (6 * 448), per 16 values an E4M3 scale of their
 // largest |value| / 6, then the same for what the first term leaves (two terms)
-std::vector<float> fp4_two_round(const float* x, int cols) {
+[[maybe_unused]] std::vector<float> fp4_two_round(const float* x, int cols) {
     float amax = 0.f;
     for (int i = 0; i < cols; ++i) amax = std::max(amax, std::fabs(x[i]));
     const float g = amax * (1.0f / (6.0f * 448.0f)), inv_g = amax > 0.f ? 1.0f / g : 0.f;

@@ -165,7 +165,7 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
             const bool next_mixer = (cur_step + 1 < la.n_steps()) && la.step(cur_step + 1).has_mixer;
             if (lstep->is_prelude_end || lstep->is_core_end || next_mixer) fuse = false;
         }
-        const core::WeightRef* wnn = nullptr;
+        [[maybe_unused]] const core::WeightRef* wnn = nullptr;
         if (fuse) {
             const core::LayerView vn(*m.wt, nl);
             const char* pn = half == 0 ? "hc_ffn_" : "hc_attn_";
