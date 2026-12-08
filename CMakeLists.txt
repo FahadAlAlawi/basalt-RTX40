@@ -769,7 +769,8 @@ if(BUILD_TESTING)
     set_property(TEST model_layering APPEND PROPERTY LABELS cpu)
     # no load before a programmatic dependent's grid dependency wait reads more than the audited data: the shared
     # and Qwen4 kernels' SASS against tools/pdl_order.allow (no GPU)
-    if(BASALT_MODEL_QWEN4EXP)
+    if(BASALT_MODEL_QWEN4EXP AND NOT BASALT_ARCH_BELOW_SM90)
+      # (below sm_90 the TMA/PDL kernels are compiled out, so the auditor would find no pattern to audit)
       add_test(NAME pdl_order COMMAND python3 ${CMAKE_CURRENT_SOURCE_DIR}/tools/check_pdl_order.py
                --cuobjdump ${CUDAToolkit_BIN_DIR}/cuobjdump
                $<TARGET_OBJECTS:kernels> $<TARGET_OBJECTS:kernels_tile> $<TARGET_OBJECTS:model_qwen4exp_kernels>
@@ -2481,7 +2482,7 @@ target_link_libraries(model_qwen4exp_prefill PUBLIC mmq peer_share prefill_i8)
 add_library(model_qwen4exp_moe_fused STATIC src/models/qwen4exp/prefill/moe_fused.cu src/models/qwen4exp/prefill/moe_fused_iq.cu)
 target_include_directories(model_qwen4exp_moe_fused PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include)
 target_compile_options(model_qwen4exp_moe_fused PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:--extended-lambda -use_fast_math>)
-target_link_libraries(model_qwen4exp_moe_fused PUBLIC mmq ${_gpu_runtime_target})
+target_link_libraries(model_qwen4exp_moe_fused PUBLIC mmq model_qwen4exp_kernels ${_gpu_runtime_target})
 target_link_libraries(model_qwen4exp_prefill PUBLIC model_qwen4exp_moe_fused)
 endif()
 # a prompt chunk's products against FP8 E4M3 weights on the FP8 tensor cores (W8A8)
