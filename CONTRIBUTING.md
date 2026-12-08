@@ -46,6 +46,8 @@ Contributions that improve inference speed, GPU utilization, memory efficiency, 
 
 Performance-related contributions should include reproducible benchmarks and hardware details to support the proposed changes.
 
+A PR making a performance claim includes verifiable ABBA evidence: the exact candidate and baseline revisions, command and configuration, the four measurements in run order, and the GPU power limit and expert placement. Include the raw output or a durable artifact link so reviewers can check the comparison without requesting it later.
+
 ### 4. Model Compatibility
 
 Testing additional LLM architectures and model variants is encouraged.
