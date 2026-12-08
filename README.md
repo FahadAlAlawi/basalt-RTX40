@@ -6,6 +6,9 @@
 **Basalt-RTX40** is an independent NVIDIA Ada Lovelace (`sm_89`) adaptation of [Basalt](https://github.com/jesdga95/basalt), bringing high-performance local LLM inference to GeForce RTX 40-Series desktop and laptop GPUs.
 Run advanced AI models directly on your own hardware with optimized GPU execution, speculative decoding, efficient memory management, and OpenAI-compatible and Anthropic-compatible APIs.
 
+> **Release status: use v0.3.3.** The v0.3.4 release has been withdrawn because of a decoding-quality regression.
+> Download [Basalt-RTX40 v0.3.3](https://github.com/FahadAlAlawi/basalt-RTX40/releases/tag/Basalt-RTX40-v0.3.3) and replace any v0.3.4 install with it. A corrected build will ship as v0.3.5.
+
 <p align="center">
   <img src="docs/img/Qwen4_max-running1.png" alt="Qwen4 running a single AI agent" width="800" />
   <br />
@@ -115,7 +118,7 @@ For model-specific information, see the [Models documentation](docs/models/index
 Get Basalt-RTX40 running on your machine in a few steps.
 
 ### 1. Download
-Visit [GitHub Releases](https://github.com/FahadAlAlawi/basalt-RTX40/releases) and download the latest prebuilt package for your operating system.
+Download [Basalt-RTX40 v0.3.3](https://github.com/FahadAlAlawi/basalt-RTX40/releases/tag/Basalt-RTX40-v0.3.3) - the current supported release, for Windows x64, Linux x64 and Linux arm64.
 Extract the downloaded archive to your preferred location.
 
 ### 2. Download a Model
