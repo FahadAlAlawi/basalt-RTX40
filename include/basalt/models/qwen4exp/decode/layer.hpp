@@ -303,8 +303,8 @@ uint64_t qsa_kv_host_bytes();
 /// Store K/V as INT8 with FP16 scales per 64 values (half the VRAM of FP16). Set before sizing and initializing the
 /// session; default off.
 void qsa_set_kv_int8(bool enabled);
-/// The elastic KV: states initialized while `floor_cells` > 0 (and not streamed, not a ring) put their K/V pools in a
-/// KvArena with the first `floor_cells` cells backed, instead of in the session arena; 0 turns it off.
+/// The elastic KV: states initialized while `floor_cells` > 0 (not a ring) back their K/V pools (mode 0) or
+/// `idx_pooled` + RoPE tables (streamed mode 1) in a KvArena with the first `floor_cells` cells backed; 0 turns it off.
 void qsa_set_kv_elastic(int64_t floor_cells);
 /// While set, an elastic state opens its ranges and backs nothing: its first cells are mapped by the first session_kv_map (a slot
 /// that holds no conversation costs no VRAM).

@@ -41,7 +41,7 @@ int64_t elastic_kv_floor(Context& context) {
     const bool split_same = *context.split_same;
     const int64_t kv_base = o.batch > 0 ? basalt::core::kElasticKvBaseBatch : basalt::core::kElasticKvBase;
     // (a dense model has no expert cache to give the unbacked cells' VRAM to: its K/V is backed whole)
-    return o.serve && !split_same && !g.dense() && o.kv_resident == 0 && !o.vram_elastic &&
+    return o.serve && !split_same && !g.dense() && !o.vram_elastic &&
            o.max_context > kv_base ? kv_base : 0;
 }
 
@@ -235,12 +235,12 @@ int sessions(Context& context) {
     }
 
     uint64_t solo_kv_bytes = 0;   // the solo session's state on CUDA0, reported once it is known to be a session of its own
-    // ---- THE ELASTIC KV.  A server on one GPU backs only the first core::kElasticKvBase cells of each session's K/V pools at
-    // start; the rest of their VRAM goes to the expert cache as its tail, and a request that needs more cells takes
-    // them back from that tail (kv_fit below), so a short request decodes with the larger cache.  Not with KV
-    // streaming (its pools are a fixed set of VRAM pages) nor with --vram-elastic (that resizes the same tail).
-    // With slots a session's base is smaller: the slots' sessions are many, and an idle or short one would hold its
-    // whole base out of the expert cache.
+    // ---- THE ELASTIC KV.  A server on one GPU backs only the first core::kElasticKvBase cells of each session's
+    // elastic arrays at start (K/V pools + indexer + RoPE in mode 0; indexer + RoPE in streamed mode 1); the rest of
+    // their VRAM goes to the expert cache as its tail, and a request that needs more cells takes them back from that
+    // tail (kv_fit below), so a short request decodes with the larger cache.  Not with --vram-elastic (that resizes
+    // the same tail).  With slots a session's base is smaller: the slots' sessions are many, and an idle or short one
+    // would hold its whole base out of the expert cache.
     const int64_t kv_floor = elastic_kv_floor(context);
     basalt::core::qsa_set_kv_elastic(kv_floor);
     struct KvElasticGuard {
