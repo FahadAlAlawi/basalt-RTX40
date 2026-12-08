@@ -137,6 +137,31 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
     return true;
 }
 
+// The staged share's RAM addresses (a mapped, 16-byte aligned copy or 0), read again when the source's places moved
+// since: between windows, on the window's stream ahead of it.  The last window synchronized its stream, so the host
+// copy is free to rewrite.
+bool Verifier::dm_stage_places(std::string& err) {
+    DecMoe* d = dm_;
+    if (d == nullptr || d->stage_src == nullptr) return true;
+    const uint64_t gen = warm_src_->places_generation();
+    if (gen == d->stage_gen) return true;
+    const ModelGeometry& g = *g_;
+    const int64_t LE = g.n_layers * g.n_expert;
+    bool changed = false;
+    for (int64_t i = 0; i < LE; ++i) {
+        const unsigned long long p = (unsigned long long) warm_src_->device_alias(i / g.n_expert, i % g.n_expert);
+        const unsigned long long v = (p & 15ull) == 0 ? p : 0ull;
+        changed = changed || d->stage_host[i] != v;
+        d->stage_host[i] = v;
+    }
+    d->stage_gen = gen;
+    if (changed && cudaMemcpyAsync(d->stage_src, d->stage_host, (size_t) LE * 8, cudaMemcpyHostToDevice, cs_) != cudaSuccess) {
+        err = std::string("verify: the staged share's addresses: ") + cudaGetErrorString(cudaGetLastError());
+        return false;
+    }
+    return true;
+}
+
 bool Verifier::run_slot_segs(const int* rows, const int* lens, int S, const int32_t* tokens, const int64_t* pos,
                              PoolMultiFn pool, void* user, int32_t* out, std::string& err) {
     using namespace basalt::kernels;

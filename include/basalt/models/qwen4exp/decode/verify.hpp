@@ -408,6 +408,8 @@ public:
     /// Captures every solo window width's graph and the commit for session `s` now (a new set when `fresh`, else another
     /// session's, pointed at `s`); free when `s` holds a set of its own already.
     bool warm_session(SessionState* s, std::string& err, bool fresh = false);
+    /// The rate (GB/s) the staged copies reach while windows run: the device tail's staged share is planned for it.
+    void set_staged_link(double gbps);
     /// Whether session `s` holds a set of solo graphs (bound now, or kept for it).
     bool has_solo_set(SessionState* s) const {
         return s == ss_ ? exec_[1] != nullptr || commit_exec_[0] != nullptr || commit_exec_[1] != nullptr : solo_sets_.count(s) > 0;
@@ -503,6 +505,7 @@ private:
     bool gs_move(bool to_peer, std::string& err);
     bool dm_sync(std::string& err);        ///< the residency tables to the devices, before a window
     bool dm_begin(std::string& err, DecodeGaps* gm);   ///< the tail's window start (tables, flags, the peer window)
+    bool dm_stage_places(std::string& err);            ///< the staged share's RAM addresses, read again when they moved
     bool dm_end(std::string& err);         ///< the peer window's end
     void dm_free();
     std::string peer_released();           ///< after a release: whether the peer window ended (see dm_note)
@@ -665,6 +668,8 @@ private:
     bool prof_on_ = false;
     /// Batch windows' staged copies timed on the GPU (two stamps a layer, written around the copy when it runs inline) and the link rate they imply.
     unsigned long long* link_st_ = nullptr;
+    double link_gbps_ = 18.0;
+    static std::vector<int32_t> staged_table(int64_t blob, int stage_slots, double link_gbps);
     unsigned long long* prof_ = nullptr;              // device: n_layers * kProfPer + 4 stamps
     std::vector<unsigned long long> prof_h_;
     double prof_sum_[2][kProfPer] = {};   // [GDN / QSA layers][stage]

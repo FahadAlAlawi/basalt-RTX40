@@ -28,7 +28,9 @@ int dm_vram_pair_launch(const NativeExpertLayout& L, bool tma, const DmPlan* pla
                         float* up, float* out, unsigned int* sync, void* stream) {
     int blocks = 0;
     if (tma) {
-#if !defined(__CUDA_ARCH__) || __CUDA_ARCH__ >= 900  // the TMA kernel exists on this build
+        // Ada fork: the TMA kernel exists on sm_90+ only, and this build compiles no such body. Guarded for the device
+        // pass so the host pass never names the launcher; a tma=true call returns 0 and its caller reports the exit.
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
         switch (L.gu_type * 100 + L.d_type) {
 #define DM_T(TG, TD) case TG * 100 + TD: \
             blocks = dm_vram_tma_blocks<TG, TD>(); \

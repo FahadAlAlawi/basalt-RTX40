@@ -40,6 +40,33 @@ bool Verifier::tile_layer(int64_t l) const {
 }
 using namespace verify_detail;
 
+// How many of a layer's m missed experts go over the bus (the rest to the pool) so that both finish together, for each m: the pool
+// at 45 GB/s with a fixed start, the copies at the link's rate (`link_gbps`: measured while windows run, seeded from the probe)
+std::vector<int32_t> Verifier::staged_table(int64_t blob, int stage_slots, double link_gbps) {
+    constexpr double kPoolBytesPerUs = 45e3, kPoolFixUs = 15.0, kStageFixUs = 35.0;
+    const double cpu_us = (double) blob / kPoolBytesPerUs, link_us = (double) blob / (link_gbps * 1e3);
+    std::vector<int32_t> kt((size_t) basalt::kernels::kDmCap + 1, 0);
+    for (int m = 1; m <= basalt::kernels::kDmCap; ++m) {
+        double best = kPoolFixUs + m * cpu_us;
+        for (int k = 1; k <= std::min(m, stage_slots); ++k) {
+            const double t = std::max(kPoolFixUs + (m - k) * cpu_us, kStageFixUs + k * link_us);
+            if (t < best) { best = t; kt[(size_t) m] = k; }
+        }
+    }
+    return kt;
+}
+
+// The link rate the staged copies reach changed: the device tail's staged share is planned again for it
+void Verifier::set_staged_link(double gbps) {
+    link_gbps_ = gbps;
+    DecMoe* d = dm_;
+    if (d == nullptr || d->stage_k == nullptr || d->stage_blob <= 0) return;
+    const std::vector<int32_t> kt = staged_table(d->stage_blob, d->stage_slots, gbps);
+    const OnDevice on_device(device_);
+    (void) basalt::core::device_copy(d->stage_k, kt.data(), kt.size() * 4, cudaMemcpyHostToDevice);
+}
+
+
 // The staged copies of the last batch window, in ns: [layer * 2] the copy's start and [layer * 2 + 1] its end (0: none this window)
 bool Verifier::link_stamps(std::vector<unsigned long long>& out) {
     if (link_st_ == nullptr) return false;
