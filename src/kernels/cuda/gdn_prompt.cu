@@ -292,7 +292,7 @@ template <int DV> __device__ __forceinline__ int value_index(int row, int col) {
 __device__ __forceinline__ void mbar_init(uint64_t* b, unsigned count) {
     asm volatile("mbarrier.init.shared::cta.b64 [%0], %1;" ::"r"(smem_addr(b)), "r"(count) : "memory");
 }
-__device__ __forceinline__ void mbar_wait(uint64_t* b, unsigned parity) {
+[[maybe_unused]] __device__ __forceinline__ void mbar_wait(uint64_t* b, unsigned parity) {
     asm volatile("{\n"
                  ".reg .pred done;\n"
                  "wait_%=:\n"
@@ -302,10 +302,10 @@ __device__ __forceinline__ void mbar_wait(uint64_t* b, unsigned parity) {
                  "r"(parity)
                  : "memory");
 }
-__device__ __forceinline__ void mbar_arrive(uint64_t* b) {
+[[maybe_unused]] __device__ __forceinline__ void mbar_arrive(uint64_t* b) {
     asm volatile("mbarrier.arrive.shared::cta.b64 _, [%0];" ::"r"(smem_addr(b)) : "memory");
 }
-__device__ __forceinline__ void mbar_arrive_cp_async(uint64_t* b) {
+[[maybe_unused]] __device__ __forceinline__ void mbar_arrive_cp_async(uint64_t* b) {
     asm volatile("cp.async.mbarrier.arrive.noinc.shared::cta.b64 [%0];" ::"r"(smem_addr(b)) : "memory");
 }
 __device__ __forceinline__ unsigned movmatrix_t(unsigned pair) {
