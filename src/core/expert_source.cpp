@@ -993,9 +993,12 @@ bool FileExpertSource::plan_cache_complement(
                 }
             }
         }
-        if (what_fits && held == 0) {   // nothing to keep - the caller's plain mmap fallback, not an empty copy
-            err = "FileExpertSource: the RAM has no room for any expert of the complement";
-            return false;
+        if (what_fits && held == 0) {
+            if (!allow_empty) {   // nothing to keep - the caller's plain mmap fallback, not an empty copy
+                err = "FileExpertSource: the RAM has no room for any expert of the complement";
+                return false;
+            }
+            basalt::log::info("basalt", "FileExpertSource: the complement starts empty for a later top-up");
         }
         basalt::log::info("basalt", "FileExpertSource: RAM budget %.2f GiB: %lld of the %.2f GiB of experts the GPU cache does "
                              "not hold, by profile rank; the rest are read from the files",
