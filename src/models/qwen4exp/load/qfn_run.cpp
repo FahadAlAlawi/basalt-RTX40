@@ -253,6 +253,14 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     basalt::core::qsa_set_kv_k8v5(o.kv == "k8v5");     // K8V5: rotated Q8_0 K + rotated Q5_1 V, 928 B/cell
     if (const auto code = cli::validate_kv_streaming(o)) return *code;
     basalt::core::qsa_set_kv_resident(o.kv_resident);
+    if (o.serve && o.native_dense && (o.spec != 0 || o.dflash2 || !o.mtp.empty())) {
+        // A served native GGUF-block pack starts without speculation: with a drafter loaded, a batch window's
+        // non-home slot takes an all-NaN hyper-connection fold a dozen layers in and both slots degrade to
+        // repeats, while the --spec 0 start serves them correctly (root cause open, see notes/ADA_STATUS.md;
+        // int8-copy packs, single-slot runs and the CLI generate path keep their drafting).
+        basalt::log::warn("basalt serve", "native GGUF-block pack: starting without speculation (drafted batch rounds are broken for it, open item)");
+        o.spec = 0;
+    }
     const bool no_spec = cli::normalize_speculation_options(o);
     basalt::core::layer_set_shared_early(true);
     {
