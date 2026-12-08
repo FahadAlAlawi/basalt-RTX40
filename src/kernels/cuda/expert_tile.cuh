@@ -1,8 +1,7 @@
 #pragma once
 // src/kernels/cuda/expert_tile.cuh - grouped expert products (NVFP4 / MXFP8 weights) on tensor cores, the weights as the
 // MMA's M side. Device code only: a model's translation unit instantiates the kernels with its own finish (see
-// down_kernel). 10.0+ needs the a-variant of the architecture (the E2M1 codes convert with cvt.rn.f16x2.e2m1x2); on 8.9
-// the same kernels build and the codes decode by a byte permute (e2m1x8_f16x2), so every card runs the tile path.
+// down_kernel) and must target the a-variant of the architecture (the E2M1 codes convert with cvt.rn.f16x2.e2m1x2).
 //
 // The tile design is adapted from ingine-batch's batch/moe.cu (Apache-2.0): few entries an expert, so a work item is ROWS
 // weight rows (warps of 16) x one tile of up to TT entries of one expert over the whole K; each weight is decoded once a
@@ -23,6 +22,7 @@
 #include "basalt/kernels/expert_rows.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/pdl.hpp"
+#include "kernels/cuda/fp4_cvt.cuh"   // e2m1x8_f16x2 / e4m3x4_f16x2, shared with the v3 prompt attention
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
@@ -88,25 +88,7 @@ __device__ __forceinline__ void mma16816(float (&d)[4], const uint32_t (&a)[4], 
                      : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b0), "r"(b1));
 }
 
-// the four bytes of a word as four f16 pairs of E2M1 codes, exactly: byte j (first code in its low nibble) as d[j].
-// 10.0+ converts them in place with cvt.rn.f16x2.e2m1x2; 8.9 has no E2M1 conversion, so the same bits come from a byte
-// permute of the eight magnitudes' f16 patterns (0, .5, 1, 1.5, 2, 3, 4, 6 -- every E2M1 value is exact in f16) with
-// the sign bit OR'd in: the decode narrow_bf16.cuh and nvfp4_grouped_mma.cuh carry.
-__device__ __forceinline__ void e2m1x8_f16x2(uint32_t w, uint32_t (&d)[4]) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 1000
-#pragma unroll
-    for (int i = 0; i < 4; ++i) {
-        const uint32_t b = (w >> (8 * i)) & 0xFFu;
-        d[i] = __byte_perm(0x3E3C3800u, 0x46444240u, ((b & 7u) << 4) | ((b & 0x70u) << 8)) |
-               ((b & 8u) << 12) | ((b & 0x80u) << 24);
-    }
-#endif
-}
-// the two halves of a word as two f16 pairs of E4M3 codes, exactly (read in place)
-__device__ __forceinline__ void e4m3x4_f16x2(uint32_t w, uint32_t& lo, uint32_t& hi) {
-    asm("{ .reg .b16 h0, h1; mov.b32 {h0, h1}, %2; cvt.rn.f16x2.e4m3x2 %0, h0; cvt.rn.f16x2.e4m3x2 %1, h1; }"
-        : "=r"(lo), "=r"(hi) : "r"(w));
-}
+// e2m1x8_f16x2 and e4m3x4_f16x2 live in kernels/cuda/fp4_cvt.cuh (namespace basalt::kernels, visible from xt)
 // NVFP4's UE4M3 sub-block scale, whole, in both halves of an f16 pair (bit 7 ignored, 0x7F as 0): the value the other
 // NVFP4 kernels use (ggml halves it and doubles the codes)
 // Branch free: the byte converts in both halves, its magnitude kept (bit 7 is E4M3's sign), and 0x7F's NaN becomes 0 in
@@ -335,7 +317,7 @@ __device__ __forceinline__ float chains(const float (&a)[4][4], int i) {
 template<int TY, int K, class C>
 __global__ void __launch_bounds__(C::NT, 2) gate_up_kernel(Plan P, NativeExpertLayout L, const uint16_t* __restrict__ X,
                                                            uint16_t* __restrict__ H) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
     extern __shared__ __align__(128) uint8_t smem[];
     __shared__ int s_t[3];
     __shared__ int s_arow[C::TT];
@@ -410,7 +392,7 @@ __device__ __forceinline__ void run_finishes(const F& f, const int* s_fin, int n
 template<int TY, int K, class C, class F>
 __global__ void __launch_bounds__(C::NT, 2) down_kernel(Plan P, NativeExpertLayout L, const uint16_t* __restrict__ H,
                                                         float* __restrict__ out, F f, bool fin) {
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 800
+#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ >= 900
     extern __shared__ __align__(128) uint8_t smem[];
     __shared__ int s_t[3];
     __shared__ int s_arow[C::TT];

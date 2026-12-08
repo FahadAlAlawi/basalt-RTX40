@@ -65,6 +65,27 @@ bool table_true(const Cache& c) {
     return true;
 }
 
+struct FakeLoanEvents {
+    std::vector<LoanEvent> batches;
+    bool error = false;
+    int joins = 0;
+    size_t queries = 0;
+
+    bool failed() const { return error; }
+    LoanEvent query(size_t batch) {
+        ++queries;
+        if (batch >= batches.size()) return LoanEvent::Pending;
+        const LoanEvent status = batches[batch];
+        if (status == LoanEvent::Failed) error = true;
+        return status;
+    }
+    void join() {
+        ++joins;
+        for (LoanEvent& status : batches)
+            if (status == LoanEvent::Pending) status = LoanEvent::Landed;
+    }
+};
+
 struct Outcome {
     bool reads_lent_slot = false;   // a trade copied from a slot of the loan still out
     bool table_ok = true;           // after the trades and the new loan

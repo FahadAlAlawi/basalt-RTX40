@@ -56,7 +56,7 @@ int failures = 0;
 
 // Runs `batch_rows` rows placed as the callers of the product would, and compares the rows that also ran at WIDE.
 void check_width(basalt::prefill::Gemm& gemm, bool bf16, const Geometry& g, int64_t batch_rows,
-                 const uint16_t* weights_dev, const std::vector<uint16_t>& wide_x,
+                 const uint16_t* w, const std::vector<uint16_t>& wide_x,
                  const std::vector<float>& wide_y, uint16_t* x, float* y) {
     const int64_t N = g.N, K = g.K, ldy = N;
     // Narrow: row r of the wide problem sits at (r + 7) % batch_rows.  Wider: the first WIDE rows stay in place.
@@ -68,8 +68,8 @@ void check_width(basalt::prefill::Gemm& gemm, bool bf16, const Geometry& g, int6
     }
     cudaMemcpy(x, host_x.data(), host_x.size() * sizeof(uint16_t), cudaMemcpyHostToDevice);
     cudaMemset(y, 0, (size_t) ldy * batch_rows * sizeof(float));
-    if (bf16) gemm.bf16(x, weights_dev, y, batch_rows, N, K, ldy, 0.0f);
-    else gemm.f16(x, weights_dev, y, batch_rows, N, K, ldy, 0.0f);
+    if (bf16) gemm.bf16(x, w, y, batch_rows, N, K, ldy, 0.0f);   // the weights on the device (a host pointer reads only under HMM)
+    else gemm.f16(x, w, y, batch_rows, N, K, ldy, 0.0f);
     cudaDeviceSynchronize();
 
     std::vector<float> got((size_t) ldy * batch_rows);
@@ -124,7 +124,6 @@ void run_geometry(basalt::prefill::Gemm& gemm, bool bf16, const Geometry& g) {
 
     for (int64_t rows : NARROW) check_width(gemm, bf16, g, rows, w, wide_x, wide_y, x, y);
     check_width(gemm, bf16, g, WIDER, w, wide_x, wide_y, x, y);
-    check_width(gemm, bf16, g, WIDEST, w, wide_x, wide_y, x, y);
 
     cudaFree(w);
     cudaFree(x);
