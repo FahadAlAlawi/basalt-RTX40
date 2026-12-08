@@ -119,7 +119,15 @@ uint64_t hc_set_bytes(size_t T, bool hc_bf16, uint64_t moe_bytes) {
 // The QSA layer's rows in BF16 and the attention without an FP32 output: the default int8 / FP16 KV (no rotation, no
 // hybrid, no Q4 or K8V5 pools) on the union kernels' geometry.  The other KV forms keep the FP32 rows and the decode
 // kernels' fallbacks.
+// Ada fork: this tree's qsa() has only the FP32 rows' implementation (split_q/rms_rows/rope on m.Qf/m.q, qsa_
+// prompt_attn_batch into the FP32 m.attn, gate_attn): the merge kept the BF16 carve but its union-attention caller
+// side did not come over, so a BF16 layout leaves m.Qf/m.q null and the first real prefill window faults on the
+// null rows (illegal access, reported where the stream is next checked: qsa_block_topk_part).  The carve and the
+// sizing paths share this one predicate, so refusing it here keeps both consistent; flip this flag only together
+// with upstream's BF16 attention epilogue (qsa_prompt_attn_union_bf16, qsa_prompt_union.cu).
+constexpr bool kPrefillBf16Rows = false;
 bool qsa_bf16_layout(const core::SessionState& ss, const basalt::kernels::QsaShapes& s, int64_t cap) {
+    if (!kPrefillBf16Rows) return false;
     const core::QsaState& q = ss.qsa_states[ss.qsa_primary()];
     return !q.kv_rot && !q.kv_hybrid && !q.kv_q4 && !q.kv_k8v5 && s.head_dim == 256 && s.n_head == 8 * s.n_head_kv &&
            s.n_head_kv <= 8 && s.idx_block == 4 && cap > 0 && cap <= 4 * 513;
