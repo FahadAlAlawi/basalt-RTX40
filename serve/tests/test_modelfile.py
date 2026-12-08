@@ -199,8 +199,9 @@ class Vision(Tmp):
         path = self.build(vision=True)                      # a dialect whose encoder always lives in the engine
         with mock.patch("serve.engine.modelfile.dialect_for", return_value=mock.Mock(in_engine_vision=True)):
             cfg = modelfile.model_config(modelfile.ModelSpec(path, vision="dynamic"), str(self.engine_bin))
-        self.assertEqual(cfg["vision"]["engine_bin"], cfg["engine_bin"])   # the encoder is the engine process
+        self.assertTrue(cfg["vision"]["in_engine"])         # the encoder is the engine process itself
         self.assertEqual(cfg["vision"]["mode"], "dynamic")
+        self.assertTrue(cfg["vision"]["gpu"])               # dynamic encodes on the engine's card
 
     def test_error_when_the_sidecar_is_missing(self):
         path = self.build(vision=True)
