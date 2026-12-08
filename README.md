@@ -7,7 +7,21 @@
 Run advanced AI models directly on your own hardware with optimized GPU execution, speculative decoding, efficient memory management, and OpenAI-compatible and Anthropic-compatible APIs.
 
 <p align="center">
-  <img src="docs/img/frontend-rtx40.png" alt="Basalt-RTX40 local AI interface" width="850">
+  <img src="docs/img/Qwen4_max-running1.png" alt="Qwen4 running a single AI agent" width="800" />
+  <br />
+  <sub><strong>Single-Agent Execution</strong> - Qwen4 running an individual AI agent. (Default = --max-running 1)</sub>
+</p>
+
+<p align="center">
+  <img src="docs/img/Qwen4.gif" alt="Qwen4 running four AI agents in parallel" width="800" />
+  <br />
+  <sub><strong>Parallel Multi-Agent Execution</strong> - Qwen4 running four AI agents simultaneously. (--max-running 4)</sub>
+</p>
+
+<p align="center">
+  <img src="docs/img/frontend-rtx40.png" alt="Basalt-RTX40 web interface" width="800" />
+  <br />
+  <sub><strong>Basalt-RTX40 Web Interface</strong> - on NVIDIA RTX 40-Series GPUs.</sub>
 </p>
 
 ## Why Basalt-RTX40?
