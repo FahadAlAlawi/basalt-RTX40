@@ -18,10 +18,9 @@ command -v docker >/dev/null || { echo "docker not found" >&2; exit 1; }
 docker info >/dev/null 2>&1 || { echo "Docker Desktop is not running" >&2; exit 1; }
 
 echo "== image $IMAGE, steps=$STEPS, jobs=$JOBS"
-# The tree goes in over stdin as a tar (tracked files plus the workflows), not as a bind mount: an NTFS mount makes a
-# 1,200-target CUDA build several times slower, and build-* / models / .venv must not travel anyway.
-tar --exclude='./build*' --exclude='./.git' --exclude='./.venv' --exclude='./models' --exclude='./bin' \
-    --exclude='./gate' --exclude='./local_bench' -cf - . \
+# Stream a tar of HEAD over stdin to avoid slow NTFS bind mounts. Commit any changes you want CI to test.
+# Using the committed tree keeps ignored files, untracked files, and local edits out of Docker.
+git archive --format=tar HEAD \
 | docker run --rm -i -e STEPS="$STEPS" -e JOBS="$JOBS" -w / "$IMAGE" bash -lc '
 set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C
