@@ -774,3 +774,25 @@ each tile's `prepare_read` still checks the pack's two FP8 copies, so a missing 
 before.
 
 Committed on `fix/hc-fp8-read-ada` (off the v0.3.5 main); host build and serve verification pending.
+
+## The prefill fp8 GEMM on Ada (the Unbound v1.1 pack)
+
+The Unbound pack's prefill runs its projections as row-scaled E4M3 GEMMs (`fp8_a8_gemm` /
+`swiglu` / `shared_down`, `src/kernels/cuda/fp8_gemm.cu`).  All three hardcoded NInfer's TMA
+launcher: `launch_fp8_a8_tma_mma` builds two tensor-map descriptors on the host and launches the
+mbarrier/TMA kernel, whose `cp.async.bulk.tensor` / `mbarrier.arrive.expect_tx` /
+`fence.mbarrier_init.release.cluster` primitives `common.cuh` traps below sm_90.  On the RTX 4070
+the descriptor encode fails first - "fp8 gemm: FP8 TMA descriptor for [11520 x 8192] (box 64 x
+128) failed" - and the serve aborts on the first prompt chunk (SIGABRT reading the prompt, layer 0
+chunk 0).  This was the error after the hc read fix cleared the window capture: the server reached
+"session is up", "checkpoint pool" and "VRAM free with everything loaded", then died on the first
+real request.
+
+Below CC 9.0 every entry point now takes the cp.async product instead: `launch_fp8_a8_mma` with
+`Fp8A8T16R64K128`, which the swiglu and shared-down routes already used for short windows and
+which needs no descriptor.  A `tma_device()` gate - the same per-device capability cache the hc
+read uses - picks the route; the TMA device's path is unchanged.  The cp.async product carries the
+same bits.  Its 16-token tiles mean more, smaller kernel launches than Blackwell's 64/128-token
+TMA tiles, so prefill is correct but slower than on a TMA device.
+
+Committed on `fix/hc-fp8-read-ada`; host build and serve verification pending.
