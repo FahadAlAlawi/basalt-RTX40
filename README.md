@@ -6,10 +6,8 @@
 **Basalt-RTX40** is an independent NVIDIA Ada Lovelace (`sm_89`) adaptation of [Basalt](https://github.com/jesdga95/basalt), bringing high-performance local LLM inference to GeForce RTX 40-Series desktop and laptop GPUs.
 Run advanced AI models directly on your own hardware with optimized GPU execution, speculative decoding, efficient memory management, and OpenAI-compatible and Anthropic-compatible APIs.
 
-> **Release status: use v0.3.5.** v0.3.4 was withdrawn because of a decoding-quality regression and is not
-> recommended. v0.3.5 is a rebuild from the v0.3.3 source with upstream's v0.7.x work merged in - see the
-> [v0.3.5 release](https://github.com/FahadAlAlawi/basalt-RTX40/releases/tag/Basalt-RTX40-v0.3.5). If you
-> installed v0.3.4, replace it with v0.3.5.
+> **Release status:** use the [latest release](https://github.com/FahadAlAlawi/basalt-RTX40/releases/latest).
+> Each release note says what changed and what was verified; anything older is superseded.
 
 <p align="center">
   <img src="docs/img/Qwen4_max-running1.png" alt="Qwen4 running a single AI agent" width="800" />
@@ -33,6 +31,7 @@ Run advanced AI models directly on your own hardware with optimized GPU executio
 The original Basalt project targets NVIDIA Blackwell GPUs. This fork brings its inference engine and optimizations to NVIDIA Ada Lovelace, extending Basalt to the entire RTX 40-Series lineup.
 
 - **Dedicated RTX 40-Series support** — Built specifically for Ada Lovelace GPUs (`sm_89`).
+- **Current model packs** — loads the packs published today, including the 0.7.0+ layout with `dense_i8` projections, an int8 head and FP8 hyper-connections.
 - **High-performance inference** — Optimized CUDA execution and speculative decoding for faster generation.
 - **Beyond VRAM limitations** — Utilize GPU VRAM, system RAM, and supported storage-backed memory tiers to run models larger than available graphics memory.
 - **Efficient MoE execution** — Optimized expert handling and memory management for Mixture-of-Experts models.
@@ -52,7 +51,7 @@ This approach allows larger models to run across available hardware resources ra
 Actual performance depends on memory bandwidth, PCIe transfer speeds, storage performance, model architecture, quantization, and context length.
 
 ## Performance
-Measured on an **NVIDIA GeForce RTX 4080 (16 GB VRAM)** with **64 GB system RAM**, v0.3.5, with
+Measured on an **NVIDIA GeForce RTX 4080 (16 GB VRAM)** with **64 GB system RAM**, using
 `basalt-bench` (cold, no prompt cache).
 
 | Model | Prefill (PP) | Generation (TG) |
@@ -69,8 +68,8 @@ Measured on an **NVIDIA GeForce RTX 4080 (16 GB VRAM)** with **64 GB system RAM*
 - Generation results cover conversational, structured, and prose workloads.
 - The highest Prefill and Generation results are reported independently; they do not represent simultaneous throughput.
 - Results vary depending on model quantization, context length, memory configuration, and workload.
-- Per-model results against v0.3.3, with the measurement protocol, are in the
-  [v0.3.5 release notes](https://github.com/FahadAlAlawi/basalt-RTX40/releases/tag/Basalt-RTX40-v0.3.5).
+- Per-model results with the full measurement protocol are in the
+  [release notes](https://github.com/FahadAlAlawi/basalt-RTX40/releases).
 - \* DeepSeek V4.1 Flash: 8K prefill and one conversational generation only. The model loads and runs
   normally, but the full benchmark matrix cannot complete on a 64 GB machine - the pack is 258 GB and the
   engine's RAM guard stops the run rather than starve Windows. Its throughput row is a single cold arm, not
@@ -103,6 +102,7 @@ Basalt-RTX40 targets NVIDIA Ada Lovelace (`sm_89`) architecture.
 - GeForce RTX 4080 Laptop GPU
 - GeForce RTX 4070 Laptop GPU
 - GeForce RTX 4060 Laptop GPU
+- GeForce RTX 4050 Laptop GPU
 
 All listed RTX 40-Series GPUs are supported by this fork.
 
@@ -127,7 +127,7 @@ For model-specific information, see the [Models documentation](docs/models/index
 Get Basalt-RTX40 running on your machine in a few steps.
 
 ### 1. Download
-Download [Basalt-RTX40 v0.3.5](https://github.com/FahadAlAlawi/basalt-RTX40/releases/tag/Basalt-RTX40-v0.3.5) - the current supported release, for Windows x64, Linux x64 and Linux arm64.
+Download the [latest release](https://github.com/FahadAlAlawi/basalt-RTX40/releases/latest) - for Windows x64, Linux x64 and Linux arm64.
 Extract the downloaded archive to your preferred location.
 
 ### 2. Download a Model
@@ -151,7 +151,7 @@ You can also connect external applications using the OpenAI-compatible or Anthro
 ## Requirements
 - NVIDIA GeForce RTX 40-Series GPU.
 - Compatible NVIDIA graphics driver.
-- CUDA 13 runtime requirements.
+- CUDA Toolkit 13, for the `cublas64_13.dll` and `cublasLt64_13.dll` runtime. The archive ships no CUDA libraries, so a driver-only install is not enough.
 - Windows x64 or a supported Linux environment.
 - Python 3.12 or newer for the local server.
 - Sufficient system RAM and storage for your selected model.
