@@ -773,7 +773,8 @@ now builds columns 1..4.  The TMA device's path (stream for <= 2, encoded above)
 each tile's `prepare_read` still checks the pack's two FP8 copies, so a missing copy refuses as
 before.
 
-Committed on `fix/hc-fp8-read-ada` (off the v0.3.5 main); host build and serve verification pending.
+Committed on `fix/hc-fp8-read-ada` (off the v0.3.5 main); verified on the host - the build compiles
+and the serve runs, the window capture reaching 8 tokens and the server serving completions.
 
 ## The prefill fp8 GEMM on Ada (the Unbound v1.1 pack)
 
@@ -795,4 +796,5 @@ read uses - picks the route; the TMA device's path is unchanged.  The cp.async p
 same bits.  Its 16-token tiles mean more, smaller kernel launches than Blackwell's 64/128-token
 TMA tiles, so prefill is correct but slower than on a TMA device.
 
-Committed on `fix/hc-fp8-read-ada`; host build and serve verification pending.
+Committed on `fix/hc-fp8-read-ada`; verified on the host - the build compiles and the serve runs,
+the first prompt chunk no longer aborting and completions coming back.
