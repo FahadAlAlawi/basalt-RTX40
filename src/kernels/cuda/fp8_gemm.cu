@@ -127,7 +127,7 @@ bool tma_device() {
     static std::atomic<signed char> known[64]{};
     int dev = 0;
     if (cudaGetDevice(&dev) != cudaSuccess) return true;
-    signed char& k = known[dev];
+    std::atomic<signed char>& k = known[dev];
     signed char now = k.load(std::memory_order_acquire);
     if (now == 0) {
         int major = 0;
