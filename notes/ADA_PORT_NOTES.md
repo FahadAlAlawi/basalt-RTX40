@@ -749,3 +749,28 @@ as the end of that plan: everything before it is `reasoning_content`, everything
 The boundary this exposed: the model needs roughly 600 tokens to get from its plan to the marker. At `max_tokens` 200,
 300 or 400 it stops inside the plan (finish `stop`, no marker), and then the plan really is the answer - no parser can
 tell it apart. Clients must give it room (Hermes asks 32,375 once `model.context_length` is 32768, so it does).
+
+## The 2048-wide FP8 hyper-connection read on Ada (the Unbound v1.1 pack)
+
+The new pack format moved the 2048-wide shape's hyper-connection matrices to an `hc_fp8` section
+(E4M3 codes, one BF16 scale a row) as their only form, so that shape's read runs as NInfer's FP8
+mix chain (`hc_fp8_mix.cu`) instead of the 8-bit copies' read.  The chain's encoded route - the one
+a window over `kStreamColumns` (2) tokens takes - ends in `down_small`, a TMA producer/consumer
+kernel (sm_90+).  The fork's guard in `hc_fp8_mix_read` therefore refused every wide window below
+CC 9.0, and the dispatcher (`hc_fused.cu`, the 2048-wide branch) exited on the refusal: the serve
+died at the first wide read with "hc_fused_read: the FP8 read refused its arguments".
+
+The fix is a kernel route, not the load-time bridge: below CC 9.0 the read runs on the stream
+route - `combine_stream_down` + `grouped_up_kernel`, both cp.async / plain-e4m3 `mma.sync`, no TMA -
+which already served the 1- and 2-token windows on Ada.  The window is carried in tiles of up to 4
+tokens, the widest the device's 99 KB opt-in shared memory holds (`stream_tile_max` picks it from
+`cudaDevAttrMaxSharedMemoryPerBlockOptin`); each tile's per-token pointers are offset and
+re-validated by `prepare_read`, and the one scratch slot is reused between tiles.  PDL is a no-op on
+8.9 (`launch_pdl` is the plain launch, `trigger_dependents`/`wait_for_dependencies` are empty), so
+the tiles order the stream and the reuse is safe.  A token's bits do not depend on its tile or its
+window - the route's own invariant - so the result is the encoded route's.  `launch_stream_down`
+now builds columns 1..4.  The TMA device's path (stream for <= 2, encoded above) is unchanged, and
+each tile's `prepare_read` still checks the pack's two FP8 copies, so a missing copy refuses as
+before.
+
+Committed on `fix/hc-fp8-read-ada` (off the v0.3.5 main); host build and serve verification pending.
