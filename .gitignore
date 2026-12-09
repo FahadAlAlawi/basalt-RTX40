@@ -2,6 +2,7 @@ build*/
 /bin/
 pack/
 logs/
+agent-files/
 *.log
 *.nsys-rep
 *.ncu-rep
