@@ -1,8 +1,11 @@
 """checkpoint_qwen35.fp4q_rows on the GPU (fp4q_cuda.cu), bit-identical to it. `rows_bf16` returns None when the library is
-not built or no GPU answers, and the caller rounds on the CPU instead. Build: see the header of fp4q_cuda.cu."""
+not configured or no GPU answers, and the caller rounds on the CPU instead. Build: see the header of fp4q_cuda.cu.
+To opt in, set BASALT_FP4Q_CUDA_DLL to the absolute path of a DLL you built or trust.
+"""
 from __future__ import annotations
 
 import ctypes
+import os
 import pathlib
 
 import numpy as np
@@ -16,7 +19,9 @@ def _load():
     if _TRIED:
         return _LIB
     _TRIED = True
-    path = pathlib.Path(__file__).resolve().parent / "fp4q_cuda.dll"
+    path = pathlib.Path(os.environ.get("BASALT_FP4Q_CUDA_DLL", ""))
+    if not path.is_absolute():
+        return None
     try:
         import checkpoint_qwen35 as Q
         lib = ctypes.CDLL(str(path))
