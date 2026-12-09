@@ -35,6 +35,8 @@ namespace basalt::core {
 struct ConversationKv;
 struct ConversationKvReuse;
 class ConversationSegmentPool;
+struct ConversationKvSource;
+class ConversationKvRead;
 struct Json;
 class LoadPlan;
 class ModelFile;
@@ -198,6 +200,9 @@ public:
     /// The fewest rows of such a chunk that read beside the windows; a shorter chunk is read on the serving thread between
     /// rounds (a model that reads it as decode windows on the windows' scratch).
     virtual int prefill_beside_rows() const { return 1; }
+    /// The fewest rows of a read beside running slots that goes in chunks between their rounds; a shorter read is one
+    /// part (it stalls the running slots about as long as a chunk and its windows would). 0: every read follows the grid.
+    virtual int64_t prefill_between_min_rows() const { return 0; }
     /// A text read can return at a committed boundary, keeping the session's KV, running state and draft context.
     virtual bool prefill_yieldable() const { return false; }
     /// True when prefill_chunk accepts mixed text + PrefillImageSpan blocks in a single call.
@@ -289,8 +294,10 @@ public:
     virtual void set_control_vector(bool on) { (void) on; }
     /// Whether a slot's request may carry a logit bias beside other slots' windows (each slot's own bias applies to its windows).
     virtual bool slot_logit_bias() const { return false; }
-    /// Draws the token of row `row` of the last decoded window again under `bias` (n_vocab floats): the grammar's mask.
-    virtual Result resample_row(int row, const float* bias, int32_t& token) { (void) row; (void) bias; (void) token; return {Status::NotImplemented, "this model cannot draw again"}; }
+    /// Draws the token of row `row` of the last decoded window again under optional packed bitmask `allow_mask`
+    /// (`(n_vocab + 31) / 32` words; bit 0 bans) and optional per-token `bias` (`n_vocab` floats, overriding the
+    /// session's active logit bias for this draw; pass `nullptr` to keep it).
+    virtual Result resample_row(int row, const uint32_t* allow_mask, const float* bias, int32_t& token) { (void) row; (void) allow_mask; (void) bias; (void) token; return {Status::NotImplemented, "this model cannot draw again"}; }
     /// The rows a decode window may hold; 1 when the session drafts nothing.
     virtual int max_window() const { return 1; }
     /// The rows a teacher-forced verify window (ppl= / score=) may hold, including all rows copy_logits() can read;
@@ -375,6 +382,7 @@ public:
         full_segments = 0;
         return cells_bytes(positions);
     }
+    virtual std::vector<size_t> park_prefault_sizes(int64_t) const { return {}; }
     virtual Result save_park_cells(std::vector<core::ConversationKv>& kv, int64_t positions, core::ConversationSegmentPool*) {
         return save_cells(kv, positions);
     }
@@ -392,6 +400,17 @@ public:
     /// Check source eligibility without changing either session or issuing device work.
     virtual bool can_copy_cells_from(const ModelSession&, int64_t) const { return copies_cells(); }
     virtual Result copy_cells_from(ModelSession& from, int64_t positions) { (void) from; (void) positions; return {Status::NotImplemented, "this model copies no cells"}; }
+    /// Whether the session gives its cells where they are (cells_source) and takes them from a disk read that left them
+    /// in its files (restore_cells_read): a conversation RAM does not admit whole then goes to and from the disk tier a
+    /// buffer at a time.
+    virtual bool streams_cells() const { return false; }
+    /// What save_cells would copy, as readers of the session's own buffers (no copy now); the session stays as this
+    /// leaves it while `kv` is read, on the thread of this call.  A layer whose readers reach a buffer other sessions
+    /// write as they decode says so (ConversationKvSource::shared): the others' windows wait for such a read.
+    virtual Result cells_source(std::vector<core::ConversationKvSource>& kv, int64_t positions) { (void) kv; (void) positions; return {Status::NotImplemented, "this model keeps no cells"}; }
+    /// restore_cells from a disk read that left the cells in its files (`shapes`: the layers as restore_cells takes them,
+    /// with empty buffers), each piece copied into the session as it arrives.
+    virtual Result restore_cells_read(const std::vector<core::ConversationKv>& shapes, core::ConversationKvRead& kv, int64_t positions) { (void) shapes; (void) kv; (void) positions; return {Status::NotImplemented, "this model keeps no cells"}; }
     /// The tokens the session holds from now on, position by position (a restored conversation's).
     virtual Result set_history(const int32_t* tokens, int64_t n) { (void) tokens; (void) n; return {}; }
     /// A PROBE verb of the model's own (`PROBE adapt ...`, or a `PROBE set` key the engine does not know: `line` is the whole
