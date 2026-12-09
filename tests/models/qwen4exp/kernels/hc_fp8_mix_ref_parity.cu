@@ -19,7 +19,9 @@
 //     route's two kernels alone (plain back-to-back launches) next to an empty kernel's launch floor.
 // --dump FILE writes every read's outputs (all modes, widths and tokens, in a fixed order); --compare FILE checks this
 // build's outputs against such a file bit for bit, so one build's file is the reference for another.
-// The routes past the dispatch come from hc_fp8_mix_internal.hpp.  Exit 77 without an sm_120 GPU.
+// The routes past the dispatch come from hc_fp8_mix_internal.hpp.  Exit 77 without an 8.9 or 9.0+ GPU.  Below 9.0 the
+// encoded route's comparisons are skipped (down_small and its tensor maps need TMA), and the chain test drives the
+// dispatch, whose own read at T > 2 is the tiled stream route there.
 //
 //     build/hc_fp8_mix_ref_parity [--bench] [--reps N] [--dump FILE | --compare FILE]
 #include "../../../../src/models/qwen4exp/kernels/hc_fp8_mix_internal.hpp"
@@ -450,7 +452,7 @@ XqCheck dispatch_xq(const Dev& d, int T, Mode mode, bool inject) {
     return x;
 }
 
-void bench(const Dev& d, int reps) {
+void bench(const Dev& d, int reps, bool tma) {
     cudaStream_t st;
     CK(cudaStreamCreateWithFlags(&st, cudaStreamNonBlocking));
     constexpr int kN = 48;
@@ -477,16 +479,18 @@ void bench(const Dev& d, int reps) {
         times(T, 0, v);
         if (T == 1) t1[0] = v[1], t1[1] = v[3];
         std::printf("  %d  %-7s  %9.2f  %10.2f  %9.2f  %10.2f   cold - T1 cold: %+.2f / %+.2f\n", T,
-                    T <= kStreamColumns ? "stream" : "encoded", v[0], v[1], v[2], v[3], v[1] - t1[0], v[3] - t1[1]);
+                    (tma && T > kStreamColumns) ? "encoded" : "stream", v[0], v[1], v[2], v[3], v[1] - t1[0], v[3] - t1[1]);
     }
-    std::printf("\nbench: the encoded route with down_small's plain launch, the same reads; plain - dispatch per column\n");
-    std::printf("  T  block hot  block cold  parts hot  parts cold   plain - dispatch\n");
-    for (int T = kStreamColumns + 1; T <= TM; ++T) {
-        double v[4];
-        times(T, 3, v);
-        const double* e = dispatch[T];
-        std::printf("  %d  %9.2f  %10.2f  %9.2f  %10.2f   %+.2f %+.2f %+.2f %+.2f\n", T, v[0], v[1], v[2], v[3],
-                    v[0] - e[0], v[1] - e[1], v[2] - e[2], v[3] - e[3]);
+    if (tma) {
+        std::printf("\nbench: the encoded route with down_small's plain launch, the same reads; plain - dispatch per column\n");
+        std::printf("  T  block hot  block cold  parts hot  parts cold   plain - dispatch\n");
+        for (int T = kStreamColumns + 1; T <= TM; ++T) {
+            double v[4];
+            times(T, 3, v);
+            const double* e = dispatch[T];
+            std::printf("  %d  %9.2f  %10.2f  %9.2f  %10.2f   %+.2f %+.2f %+.2f %+.2f\n", T, v[0], v[1], v[2], v[3],
+                        v[0] - e[0], v[1] - e[1], v[2] - e[2], v[3] - e[3]);
+        }
     }
     std::printf("\nbench: the stream route's kernels alone (parts, inject), us per launch, %d plain back-to-back launches in a "
                 "graph; an empty kernel's floor is %.2f us\n", kN, floor_us);
@@ -522,10 +526,16 @@ int main_(int argc, char** argv) {
     }
     int n = 0;
     cudaDeviceProp prop{};
-    if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0 || cudaGetDeviceProperties(&prop, 0) != cudaSuccess || prop.major != 12) {
-        std::printf("hc_fp8_mix_ref_parity: no sm_120 device\n");
+    if (cudaGetDeviceCount(&n) != cudaSuccess || n == 0 || cudaGetDeviceProperties(&prop, 0) != cudaSuccess ||
+        prop.major < 8 || (prop.major == 8 && prop.minor < 9)) {
+        std::printf("hc_fp8_mix_ref_parity: needs compute capability 8.9 or 9.0+\n");
         return 77;
     }
+    // Ada fork: the stream route always runs; the encoded route (down_small and its tensor maps) needs TMA, so below 9.0
+    // its comparisons are skipped and the dispatch's own read at T > 2 is the tiled stream route.
+    const bool tma = prop.major >= 9;
+    std::printf("hc_fp8_mix_ref_parity: device %d.%d, encoded route %s\n", prop.major, prop.minor,
+                tma ? "available" : "skipped (no TMA)");
     e4m3_init();
     std::mt19937 rng(7);
     std::normal_distribution<float> nd(0.f, 1.f);
@@ -623,32 +633,42 @@ int main_(int argc, char** argv) {
                         "quantized apart: %zu, bytes written past the window: %zu\n", mode_name(mode), inject, TM, xq_differ,
                         xq_past);
             // the stream and encoded routes forced at T 1..2, out of place and in place: every output bitwise
-            std::array<size_t, 4> total{};
-            for (int T = 1; T <= kStreamKernelColumns; ++T)
-                for (bool in_place : {false, true}) {
-                    const auto n = differ(run_route(d, T, mode, inject, in_place, 1, 0xff),
-                                          run_route(d, T, mode, inject, in_place, 2, 0x7f), inject);
-                    for (int k = 0; k < 4; ++k) total[k] += n[k];
-                    if (n[0] + n[1] + n[2] + n[3] != 0) fail(in_place ? "routes, in place" : "routes", mode, inject, T, -1);
-                }
-            const std::string inj = inject ? std::to_string(total[2]) : "n/a";
-            std::printf("mode %-5s inject %d: stream vs encoded route forced at T 1..2 (out of place and in place), values "
-                        "that differ in bits: R_out %zu, mixed %zu, inject %s, q8_1 bytes %zu\n", mode_name(mode), inject,
-                        total[0], total[1], inj.c_str(), total[3]);
+            if (tma) {
+                std::array<size_t, 4> total{};
+                for (int T = 1; T <= kStreamKernelColumns; ++T)
+                    for (bool in_place : {false, true}) {
+                        const auto n = differ(run_route(d, T, mode, inject, in_place, 1, 0xff),
+                                              run_route(d, T, mode, inject, in_place, 2, 0x7f), inject);
+                        for (int k = 0; k < 4; ++k) total[k] += n[k];
+                        if (n[0] + n[1] + n[2] + n[3] != 0) fail(in_place ? "routes, in place" : "routes", mode, inject, T, -1);
+                    }
+                const std::string inj = inject ? std::to_string(total[2]) : "n/a";
+                std::printf("mode %-5s inject %d: stream vs encoded route forced at T 1..2 (out of place and in place), values "
+                            "that differ in bits: R_out %zu, mixed %zu, inject %s, q8_1 bytes %zu\n", mode_name(mode), inject,
+                            total[0], total[1], inj.c_str(), total[3]);
+            } else {
+                std::printf("mode %-5s inject %d: stream vs encoded route skipped (the encoded route needs TMA)\n",
+                            mode_name(mode), inject);
+            }
             // the encoded route at T 1..8: down_small as a programmatic dependent against its plain launch
-            std::array<size_t, 4> launches{};
-            for (int T = 1; T <= TM; ++T)
-                for (bool in_place : {false, true}) {
-                    const auto n = differ(run_route(d, T, mode, inject, in_place, 2, 0xff),
-                                          run_route(d, T, mode, inject, in_place, 3, 0x7f), inject);
-                    for (int k = 0; k < 4; ++k) launches[k] += n[k];
-                    if (n[0] + n[1] + n[2] + n[3] != 0)
-                        fail(in_place ? "down launches, in place" : "down launches", mode, inject, T, -1);
-                }
-            const std::string linj = inject ? std::to_string(launches[2]) : "n/a";
-            std::printf("mode %-5s inject %d: encoded route, down_small dependent vs plain at T 1..%d (out of place and in "
-                        "place), values that differ in bits: R_out %zu, mixed %zu, inject %s, q8_1 bytes %zu\n",
-                        mode_name(mode), inject, TM, launches[0], launches[1], linj.c_str(), launches[3]);
+            if (tma) {
+                std::array<size_t, 4> launches{};
+                for (int T = 1; T <= TM; ++T)
+                    for (bool in_place : {false, true}) {
+                        const auto n = differ(run_route(d, T, mode, inject, in_place, 2, 0xff),
+                                              run_route(d, T, mode, inject, in_place, 3, 0x7f), inject);
+                        for (int k = 0; k < 4; ++k) launches[k] += n[k];
+                        if (n[0] + n[1] + n[2] + n[3] != 0)
+                            fail(in_place ? "down launches, in place" : "down launches", mode, inject, T, -1);
+                    }
+                const std::string linj = inject ? std::to_string(launches[2]) : "n/a";
+                std::printf("mode %-5s inject %d: encoded route, down_small dependent vs plain at T 1..%d (out of place and in "
+                            "place), values that differ in bits: R_out %zu, mixed %zu, inject %s, q8_1 bytes %zu\n",
+                            mode_name(mode), inject, TM, launches[0], launches[1], linj.c_str(), launches[3]);
+            } else {
+                std::printf("mode %-5s inject %d: encoded route's down launches skipped (down_small needs TMA)\n",
+                            mode_name(mode), inject);
+            }
         }
     for (int T : {1, 4, 5, 8}) {
         const Out a = run(d, T, Mode::Parts, true, 0), b = run(d, T, Mode::Parts, true, 0, true);
@@ -657,16 +677,19 @@ int main_(int argc, char** argv) {
             fail("in-place vs out-of-place", Mode::Parts, true, T, -1);
     }
     // six in-place reads in a row (parts, inject): one at a time against a PDL-chained graph, and route against route
-    static const char* const kRouteNames[] = {"", "stream        ", "encoded       ", "encoded, plain"};
+    static const char* const kRouteNames[] = {"dispatch      ", "stream        ", "encoded       ", "encoded, plain"};
     for (int T = 2; T <= TM; ++T) {
         Out eager[4];
-        for (int route = T <= kStreamKernelColumns ? 1 : 2; route <= 3; ++route) {
+        // Ada: route 1 is the stream route forced, which is built for kStreamKernelColumns columns at most, so wider
+        // windows go through the dispatch (route 0) - the tiled stream route the engine actually serves with.
+        for (int route = tma ? (T <= kStreamKernelColumns ? 1 : 2) : 0; route <= (tma ? 3 : 0); ++route) {
             eager[route] = run_chain(d, T, route, 6, false, route % 2 ? 0xff : 0x7f);
             const auto n = differ(eager[route], run_chain(d, T, route, 6, true, route % 2 ? 0x7f : 0xff), true);
             std::printf("chain T %d %s route: one at a time vs PDL graph, values that differ: R %zu mixed %zu inject %zu "
                         "q8_1 %zu\n", T, kRouteNames[route], n[0], n[1], n[2], n[3]);
             if (n[0] + n[1] + n[2] + n[3] != 0) fail("chain eager vs graph", Mode::Parts, true, T, route);
         }
+        if (tma)
         for (int route = T <= kStreamKernelColumns ? 1 : 3; route <= 3; route += 2) {
             const auto n = differ(eager[route], eager[2], true);
             std::printf("chain T %d %s vs encoded route, values that differ: R %zu mixed %zu inject %zu q8_1 %zu\n", T,
@@ -696,7 +719,7 @@ int main_(int argc, char** argv) {
                     ok ? "IDENTICAL" : "DIFFERS", got, record.size(), diff);
     }
     std::printf("hc_fp8_mix_ref_parity: %s (%d failures)\n", fails ? "FAIL" : "PASS", fails);
-    if (do_bench) bench(d, reps);
+    if (do_bench) bench(d, reps, tma);
     return fails ? 1 : 0;
 }
 
