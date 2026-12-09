@@ -1057,9 +1057,10 @@ int stream_tile_max() {
     int optin = 0, dev = 0;
     cudaGetDevice(&dev);
     cudaDeviceGetAttribute(&optin, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev);
-    tile = 1;
-    for (int c = 4; c >= 2; --c)
-        if (stream_down_shared_bytes<c>() <= optin) { tile = c; break; }
+    if (stream_down_shared_bytes<4>() <= optin)      tile = 4;
+    else if (stream_down_shared_bytes<3>() <= optin) tile = 3;
+    else if (stream_down_shared_bytes<2>() <= optin) tile = 2;
+    else                                              tile = 1;
     return tile;
 }
 
