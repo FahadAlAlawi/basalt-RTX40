@@ -222,14 +222,6 @@ static int stress_count(const char* s) {
 }
 
 int main(int argc, char** argv) {
-    {   // Ada fork: the FP8 TMA products exist on sm_90+ only; below that fp8_tma's Ada branch is the plain product
-        int dev = 0, major = 0;
-        if (cudaGetDevice(&dev) == cudaSuccess && cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess && major < 9) {
-            std::printf("fp8_a8_gemm_test: the TMA products need sm_90+ (this device is %.1f); fp8_a8_gemm_test --tiers covers the plain form\n", (double) major);
-            return 77;
-        }
-        (void) cudaGetLastError();
-    }
     bool bench = false, tiers = false, stress_given = false, bad_args = false;
     int stress = 100;
     for (int i = 1; i < argc; ++i) {
@@ -253,6 +245,18 @@ int main(int argc, char** argv) {
         std::printf("fp8_a8_gemm_test: no CUDA device, skipped\n");
         return 77;
     }
+    // Ada fork: only the TMA schedules need sm_90+ (the two-CTA stress arm and the --tiers ladder). The plain product
+    // that fp8_a8_gemm_f32 reaches on Ada is checked in full here, so an Ada card runs the test instead of skipping it.
+    int dev = 0, major = 0, minor = 0;
+    const bool has_tma = cudaGetDevice(&dev) == cudaSuccess &&
+                         cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) == cudaSuccess &&
+                         cudaDeviceGetAttribute(&minor, cudaDevAttrComputeCapabilityMinor, dev) == cudaSuccess &&
+                         major >= 9;
+    if (!has_tma) {
+        std::printf("note: the TMA schedules need sm_90+ (this device is %d.%d); they skip, the plain product runs\n",
+                    major, minor);
+    }
+    (void) cudaGetLastError();
     const Inputs in = make_inputs();
     uint8_t *dx = nullptr, *dw = nullptr;
     float *dxs = nullptr, *dy = nullptr;
@@ -358,10 +362,14 @@ int main(int argc, char** argv) {
                             stress, TMAX);
         };
         repeat("fp8_a8_gemm_f32", [&] { bk::fp8_a8_gemm_f32(g, dy, s1); });
-        repeat("64x128 2x4 two CTAs a SM", [&] {
-            ft::launch_fp8_a8_tma_mma<ft::Fp8A8TmaMmaSchedule<64, 128, 128, 2, 4, 2, 2>>(p, F32Out{dy, ROWS},
-                                                                                       ft::LinearIdentityEpilogue{}, s1);
-        });
+        if (has_tma) {
+            repeat("64x128 2x4 two CTAs a SM", [&] {
+                ft::launch_fp8_a8_tma_mma<ft::Fp8A8TmaMmaSchedule<64, 128, 128, 2, 4, 2, 2>>(
+                    p, F32Out{dy, ROWS}, ft::LinearIdentityEpilogue{}, s1);
+            });
+        } else {
+            std::printf("skip: the two-CTA TMA stress arm needs sm_90+ (this device is %d.%d)\n", major, minor);
+        }
         cudaFree(d1);
         cudaFree(d2);
         cudaFreeHost(host);
@@ -379,6 +387,10 @@ int main(int argc, char** argv) {
             std::printf("bench fp8_a8_gemm_f32 T %d k %d rows %d: %.1f us a call (%.0f TFLOP/s)\n", T, K, ROWS, us,
                         2.0 * T * K * ROWS / us * 1e-6);
             if (!tiers) continue;
+            if (!has_tma) {
+                std::printf("skip: the --tiers schedules need sm_90+ (this device is %d.%d)\n", major, minor);
+                break;
+            }
             Bench bt{{dx, dxs, dw, reinterpret_cast<const __nv_bfloat16*>(dws), ROWS, K, T}, dy, full, a, b};
             using ft::Fp8A8TmaMmaSchedule;
             using R = ft::Fp8MmaRaster;
