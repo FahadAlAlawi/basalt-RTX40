@@ -6,6 +6,7 @@
 
 #include <cuda.h>
 
+#include <atomic>
 #include <type_traits>
 
 namespace basalt::kernels {
@@ -119,9 +120,34 @@ using Bulk = Fp8A8TmaMmaSchedule<128, 128, 128, 2, 4, 2, 1>;
 // same K order per output
 using Narrow = Fp8A8TmaMmaSchedule<64, 128, 128, 1, 4, 2, 2, Fp8MmaRaster::RowFast>;
 
+// Whether this device runs the TMA products.  The GEMM's tensor-map descriptors and the TMA kernel's
+// mbarrier/TMA primitives are sm_90+ (common.cuh traps them below); below that the cp.async product
+// (launch_fp8_a8_mma) carries the same bits with no descriptor, so every entry point takes it on Ada.
+bool tma_device() {
+    static std::atomic<signed char> known[64]{};
+    int dev = 0;
+    if (cudaGetDevice(&dev) != cudaSuccess) return true;
+    signed char& k = known[dev];
+    signed char now = k.load(std::memory_order_acquire);
+    if (now == 0) {
+        int major = 0;
+        if (cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) {
+            (void) cudaGetLastError();
+            return true;
+        }
+        now = major >= 9 ? 2 : 1;
+        k.store(now, std::memory_order_release);
+    }
+    return now == 2;
+}
+
 template <class Output>
 void gemm(const Fp8A8Gemm& g, Output out, cudaStream_t s) {
     const Fp8A8Operands p{g.x, g.x_scales, g.w, reinterpret_cast<const __nv_bfloat16*>(g.w_scales), g.rows, g.k, g.tokens};
+    if (!tma_device()) {
+        launch_fp8_a8_mma<Fp8A8T16R64K128>(p, out, LinearIdentityEpilogue{}, s);
+        return;
+    }
     if (g.tokens <= 32 || g.rows % 128 != 0)
         launch_fp8_a8_tma_mma<Thin>(p, out, LinearIdentityEpilogue{}, s);
     else if (g.tokens <= 256)
@@ -170,7 +196,7 @@ void fp8_a8_swiglu_bf16(const Fp8A8Gemm& g, std::uint16_t* y, void* stream_) {
     const auto stream = (cudaStream_t) stream_;
     const Fp8A8Operands p{g.x, g.x_scales, g.w, reinterpret_cast<const __nv_bfloat16*>(g.w_scales), g.rows, g.k, g.tokens};
     const LinearBf16Output out{reinterpret_cast<__nv_bfloat16*>(y), g.rows / 2};
-    if (g.tokens <= 64) {
+    if (g.tokens <= 64 || !tma_device()) {
         using S = Fp8A8T16R64K128;
         launch_fp8_a8_mma<S>(p, out, SwiGluTokenMajorMmaEpilogue{}, stream, SwiGluTokenMajorMmaRows<S>{});
         return;
@@ -194,7 +220,7 @@ void fp8_a8_shared_down_f32(const Fp8A8Gemm& g, const float* beta, const float* 
     const auto stream = (cudaStream_t) stream_;
     const Fp8A8Operands p{g.x, g.x_scales, g.w, reinterpret_cast<const __nv_bfloat16*>(g.w_scales), g.rows, g.k, g.tokens};
     const SharedF32Output out{y, beta, routed, g.rows};
-    if (g.tokens <= 64) {
+    if (g.tokens <= 64 || !tma_device()) {
         using S = Fp8A8T16R64K128;
         launch_fp8_a8_mma<S>(p, out, SharedA8Epilogue{}, stream);
     } else if (g.tokens <= 256) {
