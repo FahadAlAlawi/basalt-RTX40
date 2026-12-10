@@ -1,0 +1,63 @@
+name: Bug report
+description: Something crashed, refused to load, or gave wrong output on an Ada GPU
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This fork builds for Ada (`sm_89`) only - RTX 40-Series and other 8.9 cards. Blackwell is upstream's line
+        (https://github.com/jesdga95/basalt), and Apple/AMD/older NVIDIA cards are out of scope.
+
+        Please fill every field you can: the engine's own log line is usually what identifies the fault.
+  - type: input
+    id: version
+    attributes:
+      label: Engine version
+      description: Output of `basalt --version` (or `bin\basalt.exe --version`)
+      placeholder: Basalt-RTX40-v0.3.6
+    validations:
+      required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: GPU and VRAM
+      placeholder: RTX 4080 16 GB
+    validations:
+      required: true
+  - type: input
+    id: driver
+    attributes:
+      label: Driver and OS
+      placeholder: driver 621.47, Windows 11 26200 / CUDA 13.5 runtime
+    validations:
+      required: true
+  - type: input
+    id: pack
+    attributes:
+      label: Model pack
+      description: File name, size, and sha256 if you have it
+      placeholder: Qwen4-35B-A3B-NVFP4.basalt, 34.38 GB, sha256 09bc931b...
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Exact command line
+      description: Paste the full `basalt serve ...` line, flags included
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected, and what happened
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Engine log
+      description: The last 30-50 lines, from the load through the failure
+      render: text
+    validations:
+      required: false
