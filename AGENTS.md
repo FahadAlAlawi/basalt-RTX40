@@ -24,9 +24,9 @@ Anthropic-compatible API is in `serve/`.
 |---|---|
 | `src\`, `include\`, `cmake\`, `tests\`, `tools\`, `data\`, `assets\`, `serve\` | the engine, its tests, each model's code and the server |
 | `docs\` | model, configuration and platform pages |
-| `notes\` | `ADA_STATUS.md` (current state and measured numbers), `ADA_PORT_NOTES.md` (the sm_89 port's decisions), release notes |
+| `notes\` | `ADA_PORT_NOTES.md` (the sm_89 port's decisions); a working checkout also keeps its own status notes here |
 
-Read `notes/ADA_STATUS.md` first for current state and measured baselines before touching engine behavior;
+Read `notes/ADA_PORT_NOTES.md` before touching a model's kernels: it records what each sm_89 fallback does and why.
 `CONTRIBUTING.md` remains the engineering rulebook. Model packs and serve profiles are machine-local and are not
 tracked: pass the pack path to `basalt serve`.
 
