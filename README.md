@@ -52,7 +52,7 @@ Actual performance depends on memory bandwidth, PCIe transfer speeds, storage pe
 
 ## Performance
 
-### Hardware and Software Configuration
+### Hardware and Software Configuration for Benchmark
 
 - **GPU:** NVIDIA GeForce RTX 4080, 16 GB (16,376 MiB), driver 621.47, power limit 320 W.
 - **CPU:** Intel Core i9-14900K.
@@ -89,7 +89,7 @@ All numbers measured on the hardware described above, using the shipped v0.3.6 t
 | KV | Model default for served reads; the bench's own default (fp16) for bench rows |
 | Drafting | Each model's own default (`--spec` not passed); the bench metadata records the window per model |
 | Prefill | `basalt-bench --model PACK -p <depths> -t conv -r 1 -o json -- --max-context ... --max-running 1` |
-| Served read | One `serve` per pack, a single request carrying a prompt built from this tree's `docs/**/*.md`, sized to approximately 0.93 × the target depth |
+| Served read | One `serve` per pack, a single request carrying a prompt, sized to approximately 0.93 × the target depth |
 | Decode at depth | A follow-up turn in the same conversation (KV warm), `max_tokens 96` |
 | Cache | Every served read reported `cached=0`; no row is a prompt-cache hit |
 | Unload | Each run terminated and the card was verified back to 0 MiB before the next pack |
