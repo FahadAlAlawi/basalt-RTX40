@@ -6,6 +6,7 @@
 //                                                 experts, 256 experts top-8, windows of 1..32 rows; the fused VRAM check
 //                                                 at windows of up to kVerifyDmMaxRows rows, and a two-card window of every width up to them)
 //     build/dec_moe_parity --a3b-kq [--bench]    (Qwen4-35B-A3B's widths with the K-quant pairs of the Unsloth files, CUDA0's tail only)
+//     build/dec_moe_parity --a3b-gsq [--bench]   (the i-quant pairs of ISTA-DASLab's GSQ-RCO Qwen4-35B-A3B files, CUDA0's tail only)
 //     build/dec_moe_parity --kq [--bench]        (synthetic Q4_K / Q5_K / Q6_K gate/up with Q5_1 / Q8_0 down, and
 //                                                 IQ2_XXS / IQ2_S / IQ3_XXS / IQ4_XS gate/up with Q5_0 down, and
 //                                                 IQ2_S / IQ3_XXS / IQ3_S gate/up with Q5_1 down, no GGUF)
@@ -609,10 +610,11 @@ int main(int argc, char** argv) {
         while (std::getline(ss, t, ',')) layers.push_back(std::atoi(t.c_str()));
     }
     const bool a3b_kq = std::strcmp(argv[1], "--a3b-kq") == 0;
+    const bool a3b_gsq = std::strcmp(argv[1], "--a3b-gsq") == 0;
     const bool a3b_mx8 = std::strcmp(argv[1], "--a3b-mxfp8") == 0;
-    const bool a3b = a3b_kq || a3b_mx8 || std::strcmp(argv[1], "--a3b") == 0;
-    const bool nvfp4 = (a3b && !a3b_kq && !a3b_mx8) || std::strcmp(argv[1], "--nvfp4") == 0;
-    const bool kq = a3b_kq || std::strcmp(argv[1], "--kq") == 0;
+    const bool a3b = a3b_kq || a3b_gsq || a3b_mx8 || std::strcmp(argv[1], "--a3b") == 0;
+    const bool nvfp4 = (a3b && !a3b_kq && !a3b_gsq && !a3b_mx8) || std::strcmp(argv[1], "--nvfp4") == 0;
+    const bool kq = a3b_kq || a3b_gsq || std::strcmp(argv[1], "--kq") == 0;
     if (a3b) { H = 2048; FF = 512; NE = 256; KK = 8; MT = K::kDmCap / 8; stress_n = 0; }
     const bool synth = nvfp4 || a3b_mx8 || kq;
     std::unique_ptr<basalt::GgufFile> gguf_p;
@@ -626,7 +628,12 @@ int main(int argc, char** argv) {
     std::vector<int> auto_layers;
     if (nvfp4) { fmt[0] = {40, 40}; auto_layers.push_back(0); layers.clear(); }
     if (a3b_mx8) { fmt[0] = {46, 46}; auto_layers.push_back(0); layers.clear(); }
-    if (a3b_kq) {   // the pairs of Unsloth's Qwen4-35B-A3B Q4_K_M / Q4_K_XL / Q6_K / Q8_0 files
+    if (a3b_gsq) {   // the pairs of ISTA-DASLab's GSQ-RCO Qwen4-35B-A3B IQ3_XXS file (blk.40, its MTP layer, is not served)
+        fmt[0] = {16, 17}; fmt[1] = {16, 21}; fmt[2] = {17, 18}; fmt[3] = {17, 21}; fmt[4] = {17, 22};
+        fmt[5] = {18, 18}; fmt[6] = {18, 21}; fmt[7] = {21, 21}; fmt[8] = {21, 22}; fmt[9] = {22, 18};
+        fmt[10] = {22, 21}; fmt[11] = {22, 22}; fmt[12] = {29, 16};
+        auto_layers = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}; stress_n = 0;
+    } else if (a3b_kq) {   // the pairs of Unsloth's Qwen4-35B-A3B Q4_K_M / Q4_K_XL / Q6_K / Q8_0 files
         fmt[0] = {12, 13}; fmt[1] = {23, 13}; fmt[2] = {12, 14}; fmt[3] = {13, 14}; fmt[4] = {14, 14}; fmt[5] = {8, 8};
         auto_layers = {0, 1, 2, 3, 4, 5}; stress_n = 0;
     } else if (kq) {
