@@ -30,6 +30,7 @@ The original Basalt project targets NVIDIA Blackwell GPUs. This fork brings its 
 
 - **Dedicated RTX 40-Series support** - Built specifically for Ada Lovelace GPUs (`sm_89`).
 - **Current model packs** - Loads modern model packs, including the 0.7.0+ layout with `dense_i8` projections, an int8 head, and FP8 hyper-connections.
+- **Six KV cache formats** - `fp16`, `int8`, `nvfp4`, `q4_0`, `k8v4` and `k8v5`, with `--kv-resident` streaming at long context (`k8v4` included since v0.3.7).
 - **High-performance inference** - Optimized CUDA execution and speculative decoding for faster generation.
 - **Beyond VRAM limitations** - Utilize GPU VRAM, system RAM, and supported storage-backed memory tiers to run models larger than available graphics memory.
 - **Efficient MoE execution** - Optimized expert handling and memory management for Mixture-of-Experts models.
@@ -60,7 +61,7 @@ Actual performance depends on memory bandwidth, PCIe transfer speeds, storage pe
 - **Operating System:** Windows 11.
 - **CUDA runtime:** 13.5.
 - **CUDA toolkit:** 13.0.88 (per benchmark metadata).
-- **Build under test:** `Basalt-RTX40-v0.3.6`.
+- **Build under test:** `Basalt-RTX40-v0.3.6` (the matrix below is the v0.3.6 baseline; the v0.3.7 release notes carry the v0.3.6-to-v0.3.7 A/B).
 - **Source tag:** `e315f17f8`.
 - **Executables:** `bin/basalt.exe` and `bin/basalt-bench.exe`.
 
@@ -81,7 +82,7 @@ Actual performance depends on memory bandwidth, PCIe transfer speeds, storage pe
 
 ## 1. Benchmark
 
-All numbers measured on the hardware described above, using the shipped v0.3.6 tree (`Basalt-RTX40-v0.3.6`, tag `e315f17f8`) and the corresponding `bin/basalt.exe` / `bin/basalt-bench.exe` binaries.
+All numbers measured on the hardware described above, using the v0.3.6 tree (`Basalt-RTX40-v0.3.6`, tag `e315f17f8`) and the corresponding `bin/basalt.exe` / `bin/basalt-bench.exe` binaries. v0.3.7's own comparison against this baseline is in its release notes.
 
 | Setting | Value |
 |:--|:--|
@@ -231,6 +232,7 @@ Extract the downloaded archive to your preferred location.
 
 Choose a compatible model and download its supported model pack.
 Make sure the model's quantization and memory requirements are suitable for your GPU and available system RAM.
+Community GSQ-RCO GGUFs convert with the bundled `tools/convert/convert.py` (Python 3.12+ and numpy; see [Model Files](docs/model-file.md)).
 
 ### 3. Configure
 
