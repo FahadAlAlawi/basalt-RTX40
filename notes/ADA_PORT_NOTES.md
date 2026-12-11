@@ -800,8 +800,8 @@ Committed as `61fafeea6`; the first prompt chunk no longer aborts and completion
 ## The v0.7.3 merge onto the Ada fork (Dec 2026)
 
 The upstream v0.7.2..v0.7.3 remainder (229 commits) merged onto `merge/upstream-0.7.3` as
-`fd1bb01e6` (15 conflicts / 19 hunks + 1 delete/modify). Three fixes landed on top, all surfaced by
-review or the build:
+`fd1bb01e6` (15 conflicts / 19 hunks + 1 delete/modify). Five fixes landed on top, surfaced by
+review, the host build and the PR's CI:
 
 - **deepseek41 MXFP4 indexer (`attn_index.cu`, `16592d945`).** v0.7.3's tensor-core indexer
   (`idx_score_tc_kernel`, `idx_score_l2_tc_kernel`) uses two Blackwell-only instructions - the
@@ -820,6 +820,19 @@ review or the build:
   `const int32_t* r` declaration - the fork never wrote through `r`, upstream added the writes, and
   the declaration line was untouched by upstream so git kept the fork's const. Declared `r` as
   `int32_t*`.
+- **v0.7.3 kernels' Blackwell-only helpers (`95bf70180`).** The two new v0.7.3 kernels keep their
+  tensor-core paths above sm_89, but their helpers and constants sit at namespace scope outside the
+  guard and are referenced only inside it; at the fork's 89 arch with WERROR on, nvcc fails them with
+  `#177-D declared but never referenced`. Marked `[[maybe_unused]]`: dense_sk_q8.cu's `kSbB`/`kMmaBias`
+  (read only by its `>= 900` path) and attn_index.cu's `kIdxRowWords`/`kIdxRowChunks`/`cp_async16_z`/
+  `cp_commit`/`mma16864_mxfp4`/`load_q_mxfp4` (read only by the `>= 1000` indexer). The declarations
+  still exist and serve Blackwell, so that build is unchanged.
+- **community workflow-structure tests (`aaf7e58be`).** f53f652e1 retired four dead workflows, but
+  test_community_gate.py's `Workflows` and test_community_sync.py's `Workflow` still read them and
+  failed lint with FileNotFoundError (the latter at class definition, so the whole file failed to
+  collect). Both classes removed along with the now-unused `re` imports; the gate and sync logic
+  tests stay, and community_sync.py is untouched.
 
 Verified: builds sm_89 qwen4exp with `BUILD_TESTING=ON` (basalt + basalt-bench), ctest cpu labels pass, and the
-Qwen4-35B-A3B-Unbound v1.2 pack serves (session ready + a completed chat completion).
+Qwen4-35B-A3B-Unbound v1.2 pack serves (session ready + a completed chat completion). The PR's CI caught the
+two #177-D kernels and the dead workflow tests; both are fixed and pushed, CI re-running.
