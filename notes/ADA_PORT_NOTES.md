@@ -750,7 +750,7 @@ The boundary this exposed: the model needs roughly 600 tokens to get from its pl
 300 or 400 it stops inside the plan (finish `stop`, no marker), and then the plan really is the answer - no parser can
 tell it apart. Clients must give it room (Hermes asks 32,375 once `model.context_length` is 32768, so it does).
 
-## The 2048-wide FP8 hyper-connection read on Ada (the Unbound v1.1 pack)
+## The 2048-wide FP8 hyper-connection read on Ada (the Unbound pack, basalt 0.7.0+)
 
 The new pack format moved the 2048-wide shape's hyper-connection matrices to an `hc_fp8` section
 (E4M3 codes, one BF16 scale a row) as their only form, so that shape's read runs as NInfer's FP8
@@ -773,16 +773,15 @@ now builds columns 1..4.  The TMA device's path (stream for <= 2, encoded above)
 each tile's `prepare_read` still checks the pack's two FP8 copies, so a missing copy refuses as
 before.
 
-Committed on `fix/hc-fp8-read-ada` (off the v0.3.5 main); verified on the host - the build compiles
-and the serve runs, the window capture reaching 8 tokens and the server serving completions.
+Committed as `cb48a7890`; the window capture reaches 8 tokens and the server serves completions.
 
-## The prefill fp8 GEMM on Ada (the Unbound v1.1 pack)
+## The prefill fp8 GEMM on Ada (the Unbound pack, basalt 0.7.0+)
 
 The Unbound pack's prefill runs its projections as row-scaled E4M3 GEMMs (`fp8_a8_gemm` /
 `swiglu` / `shared_down`, `src/kernels/cuda/fp8_gemm.cu`).  All three hardcoded NInfer's TMA
 launcher: `launch_fp8_a8_tma_mma` builds two tensor-map descriptors on the host and launches the
 mbarrier/TMA kernel, whose `cp.async.bulk.tensor` / `mbarrier.arrive.expect_tx` /
-`fence.mbarrier_init.release.cluster` primitives `common.cuh` traps below sm_90.  On the RTX 4070
+`fence.mbarrier_init.release.cluster` primitives `common.cuh` traps below sm_90.  On Ada
 the descriptor encode fails first - "fp8 gemm: FP8 TMA descriptor for [11520 x 8192] (box 64 x
 128) failed" - and the serve aborts on the first prompt chunk (SIGABRT reading the prompt, layer 0
 chunk 0).  This was the error after the hc read fix cleared the window capture: the server reached
@@ -796,14 +795,13 @@ read uses - picks the route; the TMA device's path is unchanged.  The cp.async p
 same bits.  Its 16-token tiles mean more, smaller kernel launches than Blackwell's 64/128-token
 TMA tiles, so prefill is correct but slower than on a TMA device.
 
-Committed on `fix/hc-fp8-read-ada`; verified on the host - the build compiles and the serve runs,
-the first prompt chunk no longer aborting and completions coming back.
+Committed as `61fafeea6`; the first prompt chunk no longer aborts and completions come back.
 
 ## The v0.7.3 merge onto the Ada fork (Dec 2026)
 
 The upstream v0.7.2..v0.7.3 remainder (229 commits) merged onto `merge/upstream-0.7.3` as
 `fd1bb01e6` (15 conflicts / 19 hunks + 1 delete/modify). Three fixes landed on top, all surfaced by
-review or the host gate:
+review or the build:
 
 - **deepseek41 MXFP4 indexer (`attn_index.cu`, `16592d945`).** v0.7.3's tensor-core indexer
   (`idx_score_tc_kernel`, `idx_score_l2_tc_kernel`) uses two Blackwell-only instructions - the
@@ -823,5 +821,5 @@ review or the host gate:
   the declaration line was untouched by upstream so git kept the fork's const. Declared `r` as
   `int32_t*`.
 
-Host gate green: build sm_89 qwen4exp `BUILD_TESTING=ON` (basalt + basalt-bench), ctest cpu labels,
-serve smoke on Qwen4-35B-A3B-Unbound v1.2 (session ready + a completed chat completion).
+Verified: builds sm_89 qwen4exp with `BUILD_TESTING=ON` (basalt + basalt-bench), ctest cpu labels pass, and the
+Qwen4-35B-A3B-Unbound v1.2 pack serves (session ready + a completed chat completion).
