@@ -20,6 +20,15 @@ python3 tools/convert/convert.py --gguf MODEL-00001-of-0000N.gguf --mmproj MMPRO
 `--help` describes every input. `--compat-bf16` converts GGUF projections stored as BF16 in another type. A pack built this way
 without the official tuned drafter is slower than the official file.
 
+`--ignore-meta PREFIX` (repeatable) skips GGUF metadata whose namespace this build does not know - a weight-editing tool's
+provenance keys, for one - with a warning instead of refusing the file. The refusal stays the default because a rotated-basis
+GGUF (MACaQ) marks itself with an unrecognized namespace, and converting one silently would serve wrong results.
+
+A QSA layer's `attn_q`/`attn_k`/`attn_v`/`attn_output` are served only as quantized tensors. When one of them is stored as
+BF16, F16 or F32 - the GSQ-RCO Qwen4-35B-A3B GGUFs keep `attn_k`/`attn_v` in BF16 - the converter rounds it once to Q8_0
+and records the round and its error in `meta.conversions`, so the pack serves without a manual rewrite. Q8_0 is a native
+form; the 20 matrices cost about 20 MiB.
+
 Each pack's sections, inputs and converter command are on the page for its model.
 
 ## GPU-accelerated NVFP4 rounding (optional)
