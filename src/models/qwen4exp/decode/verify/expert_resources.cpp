@@ -29,10 +29,31 @@
 
 namespace basalt::core {
 
+namespace {
+
+// The 16-bit tensor-core tiles are bitwise the same rows on every card, but on an 8.9 card they decode a spilled window
+// about 18% slower than the 8-bit-activation path 0.7.2 took (RTX 4080 16 GB, Qwen4-35B-A3B NVFP4, 800-token answers,
+// measured on v0.3.6 against v0.3.7), so the fork keeps 0.7.2's choice there and 0.7.3's everywhere else.
+bool tiles_slower_here() {
+    static const bool slower = [] {
+        int dev = 0, major = 0;
+        if (cudaGetDevice(&dev) != cudaSuccess ||
+            cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, dev) != cudaSuccess) {
+            (void) cudaGetLastError();
+            return false;
+        }
+        return major < 10;
+    }();
+    return slower;
+}
+
+}  // namespace
+
 int Verifier::tile_type(int64_t l) const {
     // NVFP4: CUDA0's groups run on the tiles whichever tier the window's other experts sit in (the CPU share runs the q8_1
     // dot on its own rows). Beside a peer card or a layer split's stage, CUDA0 keeps the tiles for the all-resident graph.
     const int t = tile_format(l);
+    if (t == 40 && tiles_slower_here()) return !ar_on() ? 0 : t;   // 0.7.2's rule: no tiles on the async window
     const bool alone = peer_ == nullptr && xpeers_.empty() && lb_ == 0 && (le_ < 0 || le_ == g_->n_layers);
     return t == 40 && !(ar_on() || alone) ? 0 : t;
 }
