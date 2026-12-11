@@ -30,3 +30,17 @@ Read `notes/ADA_PORT_NOTES.md` before touching a model's kernels: it records wha
 `CONTRIBUTING.md` remains the engineering rulebook. Model packs and serve profiles are machine-local and are not
 tracked: pass the pack path to `basalt serve`.
 
+## Agent skills
+
+### Issue tracker
+
+GitHub Issues on brookyct95/basalt-RTX40 (origin), driven through the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five canonical defaults, label strings equal to their role names. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
+
