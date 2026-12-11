@@ -835,4 +835,4 @@ review, the host build and the PR's CI:
 
 Verified: builds sm_89 qwen4exp with `BUILD_TESTING=ON` (basalt + basalt-bench), ctest cpu labels pass, and the
 Qwen4-35B-A3B-Unbound v1.2 pack serves (session ready + a completed chat completion). The PR's CI caught the
-two #177-D kernels and the dead workflow tests; both are fixed and pushed, CI re-running.
+two #177-D kernels and the dead workflow tests; both are fixed and pushed, and the PR's CI is now green.
