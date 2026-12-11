@@ -23,9 +23,9 @@ namespace {
 constexpr int kQ80B = 34;       // Q8_0 block: fp16 scale + 32 int8 codes
 constexpr int kQ81B = 36;       // q8_1 block: half2 (d, d * sum) + 32 int8 codes
 constexpr int kSbA = 8 * kQ80B; // 272 bytes = 17 x 16B (16-byte aligned, odd bank stride)
-constexpr int kSbB = 8 * kQ81B; // 288 bytes = 18 x 16B
+[[maybe_unused]] constexpr int kSbB = 8 * kQ81B; // 288 bytes = 18 x 16B; read only by the sm_90+ path below
 constexpr int kSbBStride = 304; // 19 x 16B (odd bank stride in shared memory)
-constexpr int kMmaBias = 0x4B400000;
+[[maybe_unused]] constexpr int kMmaBias = 0x4B400000; // read only by the sm_90+ path below
 
 enum Q8Tree { kTreeTile = 0, kTreeOne = 1, kTreeS1 = 2, kTreeS2 = 3 };
 

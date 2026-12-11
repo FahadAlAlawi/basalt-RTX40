@@ -461,8 +461,8 @@ __global__ void idx_score_kernel(const float* __restrict__ iq, const float* __re
 // registers, and the 80-byte FP4p key rows (64 B E2M1 codes + 4 B UE8M0 scales + 12 B pad) stream via 2-stage
 // cp.async.cg into conflict-free smem (stride 20 u32) for two m16n8k64.ue8m0 MMAs per 8-key tile.
 constexpr int kTcTok = 8, kTcRows = 64, kTcScoreBlocks = 128;
-constexpr int kIdxRowWords = kIdxRowBytes / 4;   // 20 u32: [0..15] E2M1 codes, [16] UE8M0 scales, [17..19] pad
-constexpr int kIdxRowChunks = kIdxRowBytes / 16; // 5 x 16 B aligned chunks per key row
+[[maybe_unused]] constexpr int kIdxRowWords = kIdxRowBytes / 4;   // 20 u32: [0..15] E2M1 codes, [16] UE8M0 scales, [17..19] pad; sm_100+ only
+[[maybe_unused]] constexpr int kIdxRowChunks = kIdxRowBytes / 16; // 5 x 16 B aligned chunks per key row; sm_100+ only
 constexpr int kBsStages = 2;
 static_assert(kIdxRowBytes == 80 && kIdxRowBytes % 16 == 0, "index key row is 80 B (5 x 16 B)");
 static_assert(kIdxDim == 128, "MXFP4 indexer assumes kIdxDim == 128 (two m16n8k64 steps)");
@@ -476,12 +476,12 @@ __device__ __forceinline__ uint32_t smem_u32(const void* p) {
     return (uint32_t) __cvta_generic_to_shared(p);
 }
 
-__device__ __forceinline__ void cp_async16_z(void* dst, const void* src, int bytes) {
+[[maybe_unused]] __device__ __forceinline__ void cp_async16_z(void* dst, const void* src, int bytes) {
     asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;\n"
                  :: "r"(smem_u32(dst)), "l"(src), "r"(bytes) : "memory");
 }
 
-__device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;\n" ::: "memory"); }
+[[maybe_unused]] __device__ __forceinline__ void cp_commit() { asm volatile("cp.async.commit_group;\n" ::: "memory"); }
 
 template <int N>
 __device__ __forceinline__ void cp_wait() {
@@ -490,7 +490,7 @@ __device__ __forceinline__ void cp_wait() {
 
 // c += A (16 heads x 64 dims, E2M1 + UE8M0 scale per 32) * B (64 dims x 8 keys, same format).
 // sfa / sfb carry the step's two UE8M0 scale bytes in bits [15:0].
-__device__ __forceinline__ void mma16864_mxfp4(float c[4], const uint32_t a[4], uint32_t b0, uint32_t b1,
+[[maybe_unused]] __device__ __forceinline__ void mma16864_mxfp4(float c[4], const uint32_t a[4], uint32_t b0, uint32_t b1,
                                                uint32_t sfa, uint32_t sfb) {
     constexpr uint16_t kId = 0;
     asm volatile(
@@ -535,7 +535,7 @@ __device__ __forceinline__ uint32_t pack_q_group32(const float* q_g32, int tig, 
 
 // Load a warp's 16 query heads [half * 16 .. half * 16 + 15] of `tok_idx` directly into m16n8k64 operand registers.
 // `valid` must be warp-uniform.
-__device__ __forceinline__ void load_q_mxfp4(const float* iq, int tok_idx, int half, bool valid,
+[[maybe_unused]] __device__ __forceinline__ void load_q_mxfp4(const float* iq, int tok_idx, int half, bool valid,
                                              uint32_t a0[4], uint32_t a1[4], uint32_t& sfa0, uint32_t& sfa1) {
     if (!valid) {
         a0[0] = a0[1] = a0[2] = a0[3] = 0u;
