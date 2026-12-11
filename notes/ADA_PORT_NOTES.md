@@ -798,3 +798,30 @@ TMA tiles, so prefill is correct but slower than on a TMA device.
 
 Committed on `fix/hc-fp8-read-ada`; verified on the host - the build compiles and the serve runs,
 the first prompt chunk no longer aborting and completions coming back.
+
+## The v0.7.3 merge onto the Ada fork (Dec 2026)
+
+The upstream v0.7.2..v0.7.3 remainder (229 commits) merged onto `merge/upstream-0.7.3` as
+`fd1bb01e6` (15 conflicts / 19 hunks + 1 delete/modify). Three fixes landed on top, all surfaced by
+review or the host gate:
+
+- **deepseek41 MXFP4 indexer (`attn_index.cu`, `16592d945`).** v0.7.3's tensor-core indexer
+  (`idx_score_tc_kernel`, `idx_score_l2_tc_kernel`) uses two Blackwell-only instructions - the
+  block-scaled `mma.sync kind::mxf4nvf4 m16n8k64` and the `cvt.rn.satfinite.e2m1x2.f32` pack -
+  unguarded, in a target at the fork's 89-real arch; the all-models sm_89 CI build rejects them.
+  Both kernel bodies are now guarded at `__CUDA_ARCH__ >= 1000` with a `__trap()` below, mirroring
+  the file's `KEY_NO_CLUSTER` idiom. The MXFP4 helpers are `__forceinline__` and called only from
+  these kernels, so they are not emitted below 1000. deepseek41 never runs on Ada hardware.
+- **i8_gemm `consumers_sync` (`5114ad8d2`).** The merge kept upstream's shared planes block in
+  `gemm_kernel` (`decode_planes` + `consumers_sync`) but lost the `consumers_sync` definition: the
+  fork's divergent cp.async product had deleted it, and git resolved the definition's region as a
+  deletion while keeping the call. Restored as upstream defines it - `bar.sync 1` over `C::NT - 32`
+  threads, correct for both kernel paths (`NT = WT*WR*32 + 32`).
+- **kv.cpp `move_routed_below`'s `r` (`b860b51cf`).** The merge took upstream's body (which writes
+  the routed-trade table: `r[t.hot] = t.to`, `r[t.cold] = t.from`) but kept the fork's
+  `const int32_t* r` declaration - the fork never wrote through `r`, upstream added the writes, and
+  the declaration line was untouched by upstream so git kept the fork's const. Declared `r` as
+  `int32_t*`.
+
+Host gate green: build sm_89 qwen4exp `BUILD_TESTING=ON` (basalt + basalt-bench), ctest cpu labels,
+serve smoke on Qwen4-35B-A3B-Unbound v1.2 (session ready + a completed chat completion).
