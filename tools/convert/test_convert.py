@@ -1090,5 +1090,45 @@ class GgufStemTest(unittest.TestCase):
         self.assertEqual(convert.A.gguf_stem("model"), "model")
 
 
+class GgufMetaPolicyTest(unittest.TestCase):
+    """Issue 7: an unrecognized metadata namespace is refused by default (#333: a rotated-basis format marks itself
+    with one), and `--ignore-meta` skips a prefix that only records provenance, with a warning."""
+
+    def src(self, tmp, extra):
+        gw = GGUFWriter()
+        gw.add("general.architecture", "qwen4exp")
+        gw.add("qwen4exp.block_count", 1)
+        for k, v in extra.items():
+            gw.add(k, v)
+        return gw.write(Path(tmp) / "src.gguf")
+
+    def test_an_unknown_prefix_is_refused_and_names_the_flag(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self.src(tmp, {"wisp.base_head": "edited", "wisp.method": "weight-edit"})
+            with self.assertRaises(S.ConvertError) as e:
+                S.SourceModel([p])
+            self.assertIn("wisp.base_head", str(e.exception))
+            self.assertIn("--ignore-meta wisp", str(e.exception))
+
+    def test_ignore_meta_skips_that_prefix_with_a_warning(self):
+        import gc
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self.src(tmp, {"wisp.base_head": "edited", "wisp.method": "weight-edit"})
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                m = S.SourceModel([p], ignore_meta={"wisp"})
+            self.assertIn("wisp.*", out.getvalue())
+            self.assertEqual([k for k in m.files[0].metadata if k.startswith("wisp.")], [])
+            del m
+            gc.collect()
+
+    def test_ignore_meta_does_not_excuse_another_key(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = self.src(tmp, {"wisp.base_head": "edited", "other.x": 1})
+            with self.assertRaises(S.ConvertError) as e:
+                S.SourceModel([p], ignore_meta={"wisp"})
+            self.assertIn("other.x", str(e.exception))
+
+
 if __name__ == "__main__":
     unittest.main()
