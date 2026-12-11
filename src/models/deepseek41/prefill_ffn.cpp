@@ -1006,9 +1006,12 @@ private:
         s.cpu_at = at;
         for (size_t i = 0; i < s.pair.size(); ++i) map_h[(size_t) s.pair[i]] = (int32_t) (at + (int64_t) i);
         if (rows == 0) return true;
-        if (cudaMemcpyAsync(hx_, x, (size_t) T * n * 4, cudaMemcpyDeviceToHost, ids_st_) != cudaSuccess ||
-            cudaStreamSynchronize(ids_st_) != cudaSuccess) {
-            err = "deepseek41: reading a short read's activations failed";
+        const cudaError_t rx = cudaMemcpyAsync(hx_, x, (size_t) T * n * 4, cudaMemcpyDeviceToHost, ids_st_);
+        const cudaError_t rs = rx == cudaSuccess ? cudaStreamSynchronize(ids_st_) : rx;
+        if (rx != cudaSuccess || rs != cudaSuccess) {
+            (void) cudaGetLastError();
+            err = std::string("deepseek41: reading a short read's activations failed (") +
+                  cudaGetErrorString(rx != cudaSuccess ? rx : rs) + ", T " + std::to_string(T) + " n " + std::to_string(n) + ")";
             return false;
         }
         s.cpu_thread = std::thread([this, tl, &s] {

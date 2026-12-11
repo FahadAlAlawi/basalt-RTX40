@@ -361,9 +361,34 @@ void dispatch_q8_tree(const void* w0, float* y0, int n0, const void* w1, float* 
 
 }  // namespace
 
+namespace {
+
+// The single-kernel Q8 form below is written for compute capability 9.0 (TMA and mbarrier copies): on a lower card the
+// kernel body is the __trap() stub above, so the selection must fall back to the tiled path (which is bit-identical per
+// row: a row's bits do not depend on its tile). Without this check a batch window wider than kMaxCols columns - which
+// only a multi-slot window reaches - traps on an 8.9 card and the engine dies with "unspecified launch failure".
+bool sk_q8_hw_ok() {
+    static const bool ok = [] {
+        int dev = 0;
+        if (cudaGetDevice(&dev) != cudaSuccess) {
+            (void) cudaGetLastError();
+            return false;
+        }
+        cudaDeviceProp p{};
+        if (cudaGetDeviceProperties(&p, dev) != cudaSuccess) {
+            (void) cudaGetLastError();
+            return false;
+        }
+        return p.major >= 9;
+    }();
+    return ok;
+}
+
+}  // namespace
+
 bool dense_sk_q8_supported(int n_in, int ncols, int n_out0, int n_out1, const void* w0, const void* w1,
                            const void* x) noexcept {
-    return n_in > 0 && n_in % 512 == 0 && ncols > 8 && ncols <= 65535 * 32 && n_out0 >= 1 &&
+    return sk_q8_hw_ok() && n_in > 0 && n_in % 512 == 0 && ncols > 8 && ncols <= 65535 * 32 && n_out0 >= 1 &&
            (w1 == nullptr || n_out1 >= 1) && w0 != nullptr && ((uintptr_t) w0 & 15) == 0 &&
            (w1 == nullptr || ((uintptr_t) w1 & 15) == 0) && x != nullptr && ((uintptr_t) x & 15) == 0;
 }
