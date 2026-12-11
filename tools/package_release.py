@@ -22,7 +22,7 @@ import tarfile
 import zipfile
 from pathlib import Path
 
-EXECUTABLES = ("basalt", "basalt-bench", "basalt-probe", "basalt-vision")
+EXECUTABLES = ("basalt", "basalt-bench", "basalt-vision")
 RTX40_TAG = re.compile(r"Basalt-RTX40-(v\d+\.\d+\.\d+)")        # this line's releases
 LEGACY_TAG = re.compile(r"v\d+\.\d+\.\d+(-[0-9A-Za-z.]+)?")     # upstream-style tags from before the RTX40 names
 TOOLS = ("tools/tokenizer.py", "tools/model_file.py", "tools/migrations/config_v1_to_v2.py")
