@@ -138,6 +138,11 @@ template <int N>
 [[maybe_unused]] __device__ __forceinline__ void cp_wait() {
     asm volatile("cp.async.wait_group %0;" ::"n"(N) : "memory");
 }
+// the consumer warps alone (the TMA path's producer warp has its own loop and has returned; below 9.0 the threads past
+// the consumer warps have exited): named barrier 1, C::NT - 32 = C::WT * C::WR * 32 threads
+template <class C> __device__ __forceinline__ void consumers_sync() {
+    asm volatile("bar.sync 1, %0;" ::"n"(C::NT - 32) : "memory");
+}
 
 // A stage's [BR][128] weight tile of the int8 head's bit planes (a 128-value tile of a row keeps its 128 bytes) decoded in
 // place into the int8 codes: four adjacent lanes a row, each its block of 32 values; a row's reads end before its writes.
