@@ -221,7 +221,7 @@ bool Engine::move_routed_below(int64_t first, const char* why, std::string& e,
     for (int64_t l = 0; l < g.n_layers; ++l) {
         if (lay.has_per_expert(l)) continue;   // v8 per-expert slots have distinct byte sizes; skip tail trades
         const float* u = drive.d.usage.data() + (size_t) (l * g.n_expert);
-        const int32_t* r = host_res.data() + (size_t) (l * g.n_expert);
+        int32_t* r = host_res.data() + (size_t) (l * g.n_expert);
         for (int64_t ex = 0; ex < g.n_expert; ++ex) in_ram[(size_t) ex] = src.has_resident(l, ex) ? 1 : 0;
         trades.clear();
         routed += serve_loans::plan_routed_trades(u, r, in_ram.data(),
