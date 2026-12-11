@@ -877,7 +877,8 @@ def source_tensors(model: S.SourceModel, own_sections=()):
         a, n = g.data_start + t.offset, t.expected_bytes()
         tensors.append((name, p, a, n, t))
     order = {p: i for i, p in enumerate(model.paths)}
-    tensors.sort(key=lambda x: (order[x[1]], x[2]))      # sequential reads per shard
+    # sequential reads per shard; a side file an architecture wrote (qwen4exp's re-rounded QSA tensors) sorts after them
+    tensors.sort(key=lambda x: (order.get(x[1], len(order)), str(x[1]), x[2]))
     return kv, tensors
 
 
@@ -1068,7 +1069,8 @@ def convert(a) -> None:
     try:
         print("reading the source GGUFs ...", flush=True)
         model = S.SourceModel(paths, frozenset(arch.own_sections) if base is not None else frozenset(),
-                              size_of=lambda name, t: arch.own_section_bytes(name, t))
+                              size_of=lambda name, t: arch.own_section_bytes(name, t),
+                              ignore_meta=getattr(a, "ignore_meta", ()) or ())
         arch.split_source(model, {k: v for g in model.files for k, v in g.metadata.items()})
         kv, tensors = source_tensors(model, arch.own_sections)
         own = {n: model.where[n][1] for n in arch.own_sections if n in model.where}
@@ -1107,6 +1109,7 @@ def convert(a) -> None:
         gc.collect()
         die(err)
 
+    rounding_records = model.rounding_records if model is not None else []
     vision_extra = []
     if vision and base is None and not arch.mmproj_only:
         fn = load_vision_helper()
@@ -1240,7 +1243,8 @@ def convert(a) -> None:
                 "tensors": {**{n: {"type": t.type_name, "type_id": t.type_id, "shape": [int(d) for d in t.shape],
                                    "bytes": nb, "offset": tensor_offsets[n]}
                                for n, _, _, nb, t in tensors}, **own_entries},
-                "conversions": {"compat_bf16": a.compat_bf16, "tensors": dense.records},
+                "conversions": {"compat_bf16": a.compat_bf16,
+                                "tensors": (dense.records if dense is not None else []) + rounding_records},
                 "license": arch.license(kv),
                 **arch.meta_extra(kv, {n: t for n, _, _, _, t in tensors}, own),
                 "mtp": base_meta.get("mtp") if base is not None else None if mtp is None else {"source_sha256": mtp.source_sha256(),
@@ -1917,6 +1921,9 @@ def main():
     ap.add_argument("--name")
     ap.add_argument("--compat-bf16", action="store_true",
                     help="convert small projections stored in another form to BF16 (rounds)")
+    ap.add_argument("--ignore-meta", action="append", metavar="PREFIX", default=[],
+                    help="ignore GGUF metadata from PREFIX (repeatable); it changes no tensor - a weight-editing "
+                         "tool's provenance keys, for one")
     ap.add_argument("--no-vision", action="store_true")
     ap.add_argument("--expert-stats", metavar="STATS.npz",
                     help="round each routed expert to NVFP4 against its inputs' statistics (tools/convert/"

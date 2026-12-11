@@ -79,6 +79,67 @@ class Qwen4Exp(Arch):
                 at += n
         model.where.clear()
         model.where.update(where)
+        self._quantize_qsa_float_attn(model)
+
+    @staticmethod
+    def _quantize_qsa_float_attn(model):
+        """A QSA layer's attn_q/k/v/output are served only as quantized tensors: its decode path reads their S-forms
+        (`sform_of` / `plane_ptrs`) and the verify windows require their native bytes, so a GGUF that keeps them in a
+        float type - the GSQ-RCO packs keep attn_k/attn_v BF16 - converts and then dies at the first window with
+        "is not served natively". Each such tensor is rounded once to Q8_0 (ggml's reference rounding; ~1 MiB for a
+        [2048, 512] matrix) into a side file that stands in for its source bytes, and the rounding is recorded for
+        meta.conversions. Non-QSA layers keep their float form: the dense pool serves them."""
+        import hashlib
+        import tempfile
+        import types
+        import numpy as np
+        import ggufq
+        from model_sections import ConvertError, q8_0
+        qsa = {m.group(1) for name in model.where if (m := re.fullmatch(r"(blk\.\d+)\.indexer\.q_proj\.weight", name))}
+        names = [name for name in sorted(model.where)
+                 if (m := re.fullmatch(r"(blk\.\d+)\.(attn_q|attn_k|attn_v|attn_output)\.weight", name))
+                 and m.group(1) in qsa and model.where[name][1].type_name in ("BF16", "F16", "F32")
+                 and int(model.where[name][1].shape[0]) % 32 == 0]
+        if not names:
+            return
+        fd, side = tempfile.mkstemp(prefix="qwen4exp-qsa-attn-q8_0-", suffix=".bin")
+        side = Path(side)
+        g_side = types.SimpleNamespace(data_start=0, metadata={}, path=side)
+        at, records, worn = 0, [], 0.0
+        with open(fd, "wb") as out:
+            for name in names:
+                g, t, p = model.where[name]
+                with open(p, "rb") as f:
+                    f.seek(g.data_start + t.offset)
+                    raw = f.read(t.expected_bytes())
+                if t.type_name == "BF16":
+                    vals = (np.frombuffer(raw, dtype="<u2").astype(np.uint32) << 16).view(np.float32)
+                elif t.type_name == "F16":
+                    vals = np.frombuffer(raw, dtype="<f2").astype(np.float32)
+                else:
+                    vals = np.frombuffer(raw, dtype="<f4").astype(np.float32)
+                data = q8_0(vals)
+                nt = dataclasses.replace(t, type_id=8, type_name="Q8_0", offset=at)
+                if nt.expected_bytes() != len(data):
+                    raise ConvertError(f"{name}: Q8_0 holds {len(data)} B for [{', '.join(str(d) for d in t.shape)}], "
+                                       f"the GGUF geometry says {nt.expected_bytes()}")
+                back = ggufq.dequantize(np.frombuffer(data, dtype=np.uint8),
+                                        ggufq.GGMLQuantizationType.Q8_0).astype(np.float32)
+                err = float(np.max(np.abs(back.reshape(-1) - vals.reshape(-1)))) if vals.size else 0.0
+                worn = max(worn, err)
+                records.append({"name": name, "shard": side.name, "src_type": t.type_name, "dst_type": "Q8_0",
+                                "method": "a QSA attention projection: round-to-nearest to Q8_0 (the engine serves the "
+                                          "QSA layers only as quantized tensors)", "exact": False, "max_abs_err": err,
+                                "source_sha256": hashlib.sha256(raw).hexdigest()})
+                pad = (-at) % 32
+                out.write(b"\0" * pad)
+                at += pad
+                model.where[name] = (g_side, nt, side)
+                out.write(data)
+                at += len(data)
+        model.rounding_records.extend(records)
+        print(f"note: {len(names)} float QSA attention projections rounded to Q8_0 (max |error| {worn:.4g}); "
+              f"the pack serves them from its quantized section", flush=True)
 
     @staticmethod
     def drop_nextn(model, kv):

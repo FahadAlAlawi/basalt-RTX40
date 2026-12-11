@@ -19,8 +19,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import arch as A  # noqa: E402
 import convert  # noqa: E402
+import ggufq  # noqa: E402
 import model_sections as S  # noqa: E402
 from gguf_reader import TensorInfo  # noqa: E402
+from gguf_writer import GGUFWriter  # noqa: E402
 from model_file import ModelFile, ModelWriter  # noqa: E402
 
 KV = {"qwen4exp.ssm.state_size": 8, "qwen4exp.ssm.group_count": 2, "qwen4exp.ssm.time_step_rank": 4,
@@ -207,6 +209,57 @@ class MtpLostTest(unittest.TestCase):
             self.assertEqual(convert.mtp_lost_matrices(m, meta), [])
             m, meta = self.pack(d / "plain.basalt", ["attn_hyper_connection.hc_norm.weight"], None)   # no hc_fp8 at all
             self.assertEqual(convert.mtp_lost_matrices(m, meta), [])
+
+
+class QsaFloatAttnTest(unittest.TestCase):
+    """Issue 7: a QSA layer's attention projections are served only as quantized tensors, so a GGUF that keeps them
+    in a float type is rounded to Q8_0 at conversion; the non-QSA layers keep their float form (the dense pool)."""
+
+    def gguf(self, path, tensors):
+        gw = GGUFWriter()
+        gw.add("general.architecture", "qwen4exp")
+        gw.add("qwen4exp.block_count", 4)
+        for name, shape, arr in tensors:
+            gw.add_raw(name, shape, "BF16", (arr.view(np.uint32) >> 16).astype("<u2").tobytes())
+        return gw.write(path)
+
+    def test_a_float_qsa_projection_rounds_to_q8_0_and_the_others_stay(self):
+        rng = np.random.default_rng(3)
+        k = np.ascontiguousarray((rng.standard_normal((64, 8)) * 0.05).astype(np.float32))
+        q = np.ascontiguousarray((rng.standard_normal((64, 8)) * 0.05).astype(np.float32))
+        plain = np.ascontiguousarray((rng.standard_normal((64, 8)) * 0.05).astype(np.float32))
+        with tempfile.TemporaryDirectory() as tmp:
+            src = self.gguf(Path(tmp) / "src.gguf", [
+                ("blk.0.attn_k.weight", [64, 8], plain),          # not a QSA layer: the dense pool serves it
+                ("blk.3.indexer.q_proj.weight", [64, 8], q),      # what makes blk.3 a QSA layer
+                ("blk.3.attn_k.weight", [64, 8], k),
+            ])
+            model = S.SourceModel([src])
+            A.for_architecture("qwen4exp").split_source(model, {k2: v for g in model.files for k2, v in g.metadata.items()})
+
+            self.assertEqual(model.where["blk.3.attn_k.weight"][1].type_name, "Q8_0")
+            self.assertEqual(model.where["blk.0.attn_k.weight"][1].type_name, "BF16")
+            # the bytes a conversion copies for it are a Q8_0 tensor holding the source's values
+            _, t, p = model.where["blk.3.attn_k.weight"]
+            raw = p.read_bytes()[t.offset:t.offset + t.expected_bytes()]
+            back = ggufq.dequantize(np.frombuffer(raw, np.uint8), ggufq.GGMLQuantizationType.Q8_0)
+            self.assertLess(float(np.abs(back.astype(np.float32) - k.reshape(-1)).max()), 0.01)
+            # and the rounding is recorded for meta.conversions
+            self.assertEqual(len(model.rounding_records), 1)
+            rec = model.rounding_records[0]
+            self.assertEqual((rec["name"], rec["src_type"], rec["dst_type"]), ("blk.3.attn_k.weight", "BF16", "Q8_0"))
+            self.assertLess(rec["max_abs_err"], 0.01)
+            self.assertFalse(rec["exact"])
+
+    def test_a_pack_without_a_qsa_layer_is_left_alone(self):
+        rng = np.random.default_rng(5)
+        a = np.ascontiguousarray((rng.standard_normal((64, 8)) * 0.05).astype(np.float32))
+        with tempfile.TemporaryDirectory() as tmp:
+            src = self.gguf(Path(tmp) / "src.gguf", [("blk.0.attn_k.weight", [64, 8], a)])
+            model = S.SourceModel([src])
+            A.for_architecture("qwen4exp").split_source(model, {k2: v for g in model.files for k2, v in g.metadata.items()})
+            self.assertEqual(model.where["blk.0.attn_k.weight"][1].type_name, "BF16")
+            self.assertFalse(model.rounding_records)
 
 
 if __name__ == "__main__":

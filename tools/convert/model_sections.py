@@ -116,10 +116,13 @@ def check_split(files) -> None:
 class SourceModel:
     """All shards of one model: name -> (GGUFFile, TensorInfo, shard path), in file order."""
 
-    def __init__(self, paths, described=frozenset(), size_of=None):
+    def __init__(self, paths, described=frozenset(), size_of=None, ignore_meta=frozenset()):
         """`described`: tensors whose shard may stop after its header; their names land in `short`.
             `size_of(name, tensor)`: the bytes the tensor occupies (default: the GGUF block geometry), which for an
-            Engram table of type 43 (264 bytes a 256-value row) is not what the geometry says."""
+            Engram table of type 43 (264 bytes a 256-value row) is not what the geometry says.
+            `ignore_meta`: metadata prefixes to skip, with a warning (`convert.py --ignore-meta`). An unrecognized
+            namespace is refused by default because a rotated-basis format (MACaQ) marks itself with one and a silent
+            conversion of it would serve wrong results (#333)."""
         self.paths = [pathlib.Path(p) for p in paths]
         self.files = [GGUFFile(p) for p in self.paths]
         self.sizes = [p.stat().st_size for p in self.paths]
@@ -127,15 +130,30 @@ class SourceModel:
         arch_name = self.files[0].metadata.get("general.architecture")
         resolved_arch = for_architecture(arch_name).name
         allowed_prefixes = STANDARD_META_PREFIXES | {resolved_arch} | ({arch_name} if isinstance(arch_name, str) and arch_name else set())
+        ignore = {p.strip() for p in ignore_meta if isinstance(p, str) and p.strip()}
+        ignored: dict[str, list[str]] = {}
         for p, g in zip(self.paths, self.files):
             unknown_keys = sorted(k for k in g.metadata if k.split(".", 1)[0] not in allowed_prefixes)
-            if unknown_keys:
-                shown = ", ".join(unknown_keys[:4]) + (f", and {len(unknown_keys) - 4} more" if len(unknown_keys) > 4 else "")
-                raise ConvertError(f"{p.name}: unsupported GGUF metadata ({shown})")
+            if not unknown_keys:
+                continue
+            ignored_here = [k for k in unknown_keys if k.split(".", 1)[0] in ignore]
+            stubborn = [k for k in unknown_keys if k.split(".", 1)[0] not in ignore]
+            if stubborn:
+                shown = ", ".join(stubborn[:4]) + (f", and {len(stubborn) - 4} more" if len(stubborn) > 4 else "")
+                hint = (f"; if the prefix only records provenance (a weight-editing tool's `wisp.*`), pass "
+                        f"--ignore-meta {stubborn[0].split('.', 1)[0]}")
+                raise ConvertError(f"{p.name}: unsupported GGUF metadata ({shown}){hint}")
+            for k in ignored_here:
+                ignored.setdefault(k.split(".", 1)[0], []).append(k)
+                del g.metadata[k]
+        if ignored:
+            shown = "; ".join(f"{pref}.* ({len(keys)})" for pref, keys in sorted(ignored.items()))
+            print(f"warning: ignored GGUF metadata from --ignore-meta - {shown}; it changes no tensor", flush=True)
         self.size_of = size_of or (lambda name, t: t.expected_bytes())
         self._maps: dict[pathlib.Path, np.ndarray] = {}
         self.where: dict[str, tuple] = {}
         self.short: set[str] = set()
+        self.rounding_records: list[dict] = []   # roundings an architecture applied (meta.conversions)
         for p, g, size in zip(self.paths, self.files, self.sizes):
             for t in g.tensors:
                 if EXPERT_ANY_RE.match(t.name) and not EXPERT_RE.match(t.name):
