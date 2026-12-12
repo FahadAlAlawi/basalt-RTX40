@@ -364,7 +364,12 @@ int sessions(Context& context) {
                 // with the elastic KV a slot past the first costs nothing until it holds a position: its state and its
                 // first cells are ranges the first kv_back maps (and the last kv_trim gives back)
                 basalt::core::KvArena* lazy = nullptr;
-                if (kv_floor > 0) {
+                // Not for a streamed state (--kv-resident): its page table and slot map live in the state and
+                // qsa_state_init's kv_stream_reset writes them at once - into an unbacked range that is an illegal
+                // address, after which every CUDA call of the start fails ("0.00 GiB free"). Such a slot's state is
+                // small (the resident cells), so it is allocated whole.
+                const bool streamed = g.n_qsa_layers() > 0 && ss.qsa_states[ss.qsa_primary()].kv_mode == 1;
+                if (kv_floor > 0 && !streamed) {
                     lazy = new basalt::core::KvArena();
                     std::string ae;
                     if (!lazy->open({bytes}, 1, slot_cap[(size_t) b], ae)) { delete lazy; lazy = nullptr; }
@@ -377,6 +382,17 @@ int sessions(Context& context) {
                     basalt::core::qsa_set_kv_lazy(false);
                     if (lazy != nullptr) delete lazy;
                     else if (buf != nullptr) cudaFree(buf);
+                    // A fault inside the failed slot's init poisons the context: degrading would carry it into
+                    // every later allocation, which then misreports it (an OOM as "illegal memory access",
+                    // free memory as 0). A device error here is a fault, not a room shortage: say so and stop.
+                    const cudaError_t faulted = cudaDeviceSynchronize();
+                    if (faulted != cudaSuccess) {
+                        basalt::log::error("basalt generate", "slot %d's session failed on a device error "
+                                         "(%s) on CUDA%d: the CUDA context is unusable - the fault is in the "
+                                         "slot's init, not in VRAM room",
+                                     b, cudaGetErrorString(faulted), dev);
+                        return 1;
+                    }
                     size_t fb = 0, tb = 0;
                     basalt::core::gpu_mem_info(&fb, &tb);
                     basalt::log::warn("basalt generate", "%d slots: slot %d's session does not fit on CUDA%d "
@@ -399,7 +415,12 @@ int sessions(Context& context) {
                 basalt::log::info("basalt generate", "slots: slot %d on CUDA%d holds %lld tokens (%.2f GiB)", b, dev,
                              (long long) slot_cap[(size_t) b], (double) bytes / 1073741824.0);
             }
-            cudaDeviceSynchronize();
+            const cudaError_t settled = cudaDeviceSynchronize();
+            if (settled != cudaSuccess) {
+                basalt::log::error("basalt generate", "the slot sessions left a device error on CUDA%d (%s): "
+                                 "the CUDA context is unusable", dev, cudaGetErrorString(settled));
+                return 1;
+            }
             size_t fb = 0, tb = 0;
             basalt::core::gpu_mem_info(&fb, &tb);
             basalt::log::info("basalt generate", "slots: %d slot sessions on CUDA%d (%.2f GiB in all); %.2f GiB free",
