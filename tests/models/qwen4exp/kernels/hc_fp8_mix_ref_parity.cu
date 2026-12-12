@@ -587,7 +587,12 @@ int main_(int argc, char** argv) {
         std::printf("FAIL %s: mode %s inject %d T %d token %d (%.3g %.3g)\n", what, mode_name(mode), inject, T, t, a, b);
     };
     double worst[4] = {0, 0, 0, 0};   // mixed max, mixed rms, R_out max, inject max
-    for (Mode mode : {Mode::None, Mode::Block, Mode::Parts})
+    for (Mode mode : {Mode::None, Mode::Block, Mode::Parts}) {
+        if (mode == Mode::Parts && !tma) {   // the parts read builds the encoded route's shared-memory opt-in
+            std::printf("mode parts skipped: its read builds the encoded route's shared-memory opt-in, which needs TMA "
+                        "(compute capability 9.0)\n");
+            continue;
+        }
         for (bool inject : {false, true}) {
             std::vector<Ref> ref;
             for (int t = 0; t < TM; ++t) ref.push_back(reference(in, w, mode, inject, t));
@@ -670,7 +675,12 @@ int main_(int argc, char** argv) {
                             mode_name(mode), inject);
             }
         }
+    }   // modes
+    if (!tma)
+        std::printf("in-place vs out-of-place skipped: the in-place read's shared-memory opt-in needs TMA (compute "
+                    "capability 9.0)\n");
     for (int T : {1, 4, 5, 8}) {
+        if (!tma) break;
         const Out a = run(d, T, Mode::Parts, true, 0), b = run(d, T, Mode::Parts, true, 0, true);
         if (!same(a.mixed.data(), b.mixed.data(), a.mixed.size()) || !same(a.Rout.data(), b.Rout.data(), a.Rout.size()) ||
             !same(a.inject.data(), b.inject.data(), a.inject.size()))
@@ -678,7 +688,10 @@ int main_(int argc, char** argv) {
     }
     // six in-place reads in a row (parts, inject): one at a time against a PDL-chained graph, and route against route
     static const char* const kRouteNames[] = {"dispatch      ", "stream        ", "encoded       ", "encoded, plain"};
-    for (int T = 2; T <= TM; ++T) {
+    if (!tma)
+        std::printf("chain routes skipped: run_chain builds the encoded route's shared-memory opt-in, which needs TMA "
+                    "(compute capability 9.0)\n");
+    for (int T = 2; tma && T <= TM; ++T) {
         Out eager[4];
         // Ada: route 1 is the stream route forced, which is built for kStreamKernelColumns columns at most, so wider
         // windows go through the dispatch (route 0) - the tiled stream route the engine actually serves with.
