@@ -1521,9 +1521,11 @@ void launch_wide(PairMat m0, PairMat m1, const void* x, int n_in, int ncols, cud
 // whether two blocks (the partial sums' bytes pb, a weight tile) fit in a SM's shared memory: the narrower block then
 // overlaps one block's barriers with the other's work
 bool two_ctas(int pb, int n_in) { return 2 * (128 + pb + 16 * (n_in + 16) + 1024) <= 100 * 1024; }
-// the int8-row form takes the wide launch past kMaxCols columns where its tile fits in shared memory
+// the int8-row form takes the wide launch past kMaxCols columns where its tile fits in shared memory.  Its kernels
+// (dense_tc_wide_kernel, dense_tc_wide_nb_kernel) are built for compute capability 9.0 and trap below it, so a card
+// below 9.0 keeps the tiles of kMaxCols columns.
 bool wide_ok(int type, const void* w, const void* x, int n_in) {
-    return type == kNativeI8Row && n_in % 512 == 0 && 128 + 24 * 1024 + 16 * (n_in + 16) <= 99 * 1024 && ((uintptr_t) w & 15) == 0 &&
+    return tc_bulk_ok() && type == kNativeI8Row && n_in % 512 == 0 && 128 + 24 * 1024 + 16 * (n_in + 16) <= 99 * 1024 && ((uintptr_t) w & 15) == 0 &&
            ((uintptr_t) x & 3) == 0;
 }
 // one matrix: the tree of the layout launch<kNativeI8Row> picks for the shape
