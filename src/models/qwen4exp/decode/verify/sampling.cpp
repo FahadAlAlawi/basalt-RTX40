@@ -8,6 +8,7 @@
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
+#include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
 #include "basalt/models/qwen4exp/kernels/i8p_head.hpp"
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"   // w8a8_quantize: head_exact_again re-rounds the plane
 #include "basalt/models/qwen4exp/kernels/q6k_head.hpp"
@@ -71,8 +72,9 @@ bool Verifier::head_exact_again() const {
     if (!head_screened_) return true;
     const OnDevice on_device(device_);
     if (head_->i8p() != nullptr) {
-        // the plane keyed by xq_ may hold another window's dims (or none): re-round from the window's floats at
-        // last_t_ so the read's n_in/ncols always match the plane's, else w8a8_act refuses and the engine exits
+        // a replayed window leaves the plane's host record at the last capture's, and the plane keyed by xq_ may hold
+        // another window's dims (or none): re-round from the window's floats at last_t_ so the read's n_in/ncols always
+        // match the plane's, else w8a8_act refuses and the engine exits
         basalt::kernels::w8a8_quantize(head_mixed_, xq_, (int) g_->n_embd, last_t_, cs_);
         basalt::kernels::i8p_head(head_->i8p(), (int) g_->n_embd, (int) n_vocab_, xq_, last_t_, head_logits_, cs_);
     } else

@@ -19,7 +19,7 @@ its integrated Blackwell GPU is out.
 ## Release archives
 
 Each release carries `basalt-vX.Y.Z-linux-x64.tar.gz`, `basalt-vX.Y.Z-linux-arm64.tar.gz` (Ada builds on Arm hosts) and
-`basalt-vX.Y.Z-windows-x64.zip`: `bin/` (`basalt`, `basalt-bench`,
+`basalt-vX.Y.Z-windows-x64.zip`: `bin/` (`basalt`, `basalt-bench`, `basalt-device`,
 `basalt-vision`), `serve/`, `tools/` (what the server imports), `data/`, `docs/`, `requirements.txt` and the licences.
 They hold no CUDA libraries and no Python environment. Needs:
 
