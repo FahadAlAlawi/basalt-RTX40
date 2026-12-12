@@ -360,6 +360,13 @@ bool parity(const Case& c, cudaStream_t s) {
 // against native_mmvq
 bool pair_parity(const Case& a, const Case& b, cudaStream_t s) {
     constexpr int TM = 40;
+    // the pair kernel is written for compute capability 9.0 (bulk copies); below it the model runs qkv and z as two
+    // projections (dense_tc_pair_supported guards every caller), so there is nothing to compare here
+    if (!basalt::kernels::dense_tc_pair_supported(a.type, b.type, a.n_in)) {
+        std::printf("pair %-10s + %-10s [%d] skipped: dense_tc_pair needs bulk copies (compute capability 9.0)\n",
+                    a.name, b.name, a.n_in);
+        return true;
+    }
     std::mt19937 rng(4242u + (unsigned) a.type * 7u + (unsigned) b.type);
     const std::vector<uint8_t> wa = make_weights(a, rng), wb = make_weights(b, rng);
     std::vector<float> x((std::size_t) TM * a.n_in);
@@ -654,8 +661,13 @@ bool i8_wide_identity(const Case& a, const Case* b, cudaStream_t s) {
     cudaDeviceSynchronize();
     basalt::kernels::native_quantize_q8_1(dx, xq, a.n_in, TM, s);
     auto run = [&](const void* xc, float* y0, float* y1, int cols) {
-        if (b) basalt::kernels::dense_tc_pair(a.type, dwa, y0, a.n_out, b->type, dwb, y1, nb, xc, a.n_in, cols, s);
-        else basalt::kernels::dense_tc(a.type, dwa, xc, y0, a.n_in, a.n_out, cols, s);
+        // below compute capability 9.0 the pair kernel is a stub the model never calls: two projections instead
+        if (b && basalt::kernels::dense_tc_pair_supported(a.type, b->type, a.n_in))
+            basalt::kernels::dense_tc_pair(a.type, dwa, y0, a.n_out, b->type, dwb, y1, nb, xc, a.n_in, cols, s);
+        else {
+            basalt::kernels::dense_tc(a.type, dwa, xc, y0, a.n_in, a.n_out, cols, s);
+            if (b) basalt::kernels::dense_tc(b->type, dwb, xc, y1, b->n_in, nb, cols, s);
+        }
     };
     for (int j = 0; j < TM; ++j)   // each column alone
         run((const uint8_t*) xq + j * qcol, oa + (std::size_t) j * a.n_out, ob + (std::size_t) j * nb, 1);
