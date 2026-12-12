@@ -875,7 +875,15 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
     } else if (p.mode == 2) {
         basalt::kernels::kv_ring_table(st.page_table, pages, p.slots, nullptr);
     }
-    cudaDeviceSynchronize();
+    // The reset kernels' faults are asynchronous and surface here: a state whose reset faulted is reported
+    // failed, not handed on half-built - the caller degrades the slot or stops the start.
+    const cudaError_t settled = cudaDeviceSynchronize();
+    if (settled != cudaSuccess) {
+        basalt::log::error("basalt", "QSA state: the residency reset failed on the device: %s",
+                     cudaGetErrorString(settled));
+        qsa_state_release(st);
+        return 0;
+    }
     return c.used;
 }
 
