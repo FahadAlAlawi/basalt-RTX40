@@ -31,13 +31,16 @@ void checkpoint_parts(const basalt::core::ModelGeometry& g, const basalt::core::
     for (const auto& st : stages) add(st->ss);
 }
 
-// " (N MiB of M MiB VRAM free on this GPU)" for an allocation's failure message (clears the error first)
+// " (N MiB of M MiB VRAM free on this GPU)" for an allocation's failure message (clears the error first);
+// a failed query says the context may be corrupted by an earlier fault
 std::string vram_free_note() {
     (void) cudaGetLastError();
     size_t free_b = 0, total_b = 0;
     if (basalt::core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) {
         (void) cudaGetLastError();
-        return {};
+        // A failed query is a device error, not a room shortage: say so rather than leave the bare error
+        // (and its reserve advice) to read as VRAM exhaustion.
+        return " (the device reports no memory - the CUDA context may be corrupted by an earlier fault)";
     }
     char buf[96];
     std::snprintf(buf, sizeof buf, " (%llu MiB of %llu MiB VRAM free on this GPU)", (unsigned long long) (free_b >> 20),
