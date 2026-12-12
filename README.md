@@ -82,7 +82,7 @@ Actual performance depends on memory bandwidth, PCIe transfer speeds, storage pe
 
 ## 1. Benchmark
 
-All numbers measured on the hardware described above, using the v0.3.6 tree (`Basalt-RTX40-v0.3.6`, tag `e315f17f8`) and the corresponding `bin/basalt.exe` / `bin/basalt-bench.exe` binaries. v0.3.7's own comparison against this baseline is in its release notes.
+All numbers measured on the hardware described above, using the v0.3.6 tree (`Basalt-RTX40-v0.3.6`, tag `e315f17f8`) and the corresponding `bin/basalt.exe` / `bin/basalt-bench.exe` binaries. v0.3.7's own comparison against this baseline is in its release notes; v0.3.8 restores the v0.3.6 decode path on Ada (0.7.3's 16-bit expert tiles measured ~18% slower here), so the decode column above is again the expected figure.
 
 | Setting | Value |
 |:--|:--|
