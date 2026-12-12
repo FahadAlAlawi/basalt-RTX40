@@ -614,8 +614,15 @@ int main(int argc, char** argv) {
     }
 
     // Wide-window hc8 identity (T = 9..256 vs T = 1, bitwise): both 2048/256 (A3B) and 2560/320 (Flash-Next, with and
-    // without router, gate_sh, xq, xq_sh).
-    {
+    // without router, gate_sh, xq, xq_sh).  The wide read stages its 8-bit matrices through TMA tensor maps, which is
+    // 9.0 and up: an 8.9 build runs these windows as tiles (hc_fused_read's dispatch), so there is no wide kernel here
+    // to compare against and the section is skipped.
+    int cc_major = 0, cc_minor = 0;
+    cudaDeviceGetAttribute(&cc_major, cudaDevAttrComputeCapabilityMajor, 0);
+    cudaDeviceGetAttribute(&cc_minor, cudaDevAttrComputeCapabilityMinor, 0);
+    if (cc_major < 9) {
+        std::printf("hc_fused_parity: the wide hc8 section needs a 9.0 card (%d.%d); skipped\n", cc_major, cc_minor);
+    } else {
         constexpr int WM = 256;
         const int widths[] = {9, 15, 16, 17, 31, 32, 33, 63, 64, 65, 96, 128, 129, 192, 224, 255, 256};
         struct WideShape { int n, lr; bool can_router; const char* tag; };

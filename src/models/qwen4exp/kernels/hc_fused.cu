@@ -2671,11 +2671,15 @@ void HC_FUSED_READ(const HcFusedArgs& a, void* stream) {
         hc_fused_read_tile(a, stream);
         return;
     }
-    if (LR == THREADS && a.i8_down != nullptr && a.i8_up != nullptr && a.w_router == nullptr && a.pub_ctr == nullptr) {
+    // The two wide paths build TMA tensor maps for their 8-bit matrices, and a tensor map is 9.0 and up: below it
+    // cn_maps cannot even encode one and the read exits.  An 8.9 card takes the tiled loop below, which produces the
+    // same values one tile at a time (the parity programs check exactly that at T = 9..256).
+    const bool tma_ok = dev_info().major >= 9;
+    if (tma_ok && LR == THREADS && a.i8_down != nullptr && a.i8_up != nullptr && a.w_router == nullptr && a.pub_ctr == nullptr) {
         hc_fused_read_wide(a, stream);
         return;
     }
-    if (a.i8_down == nullptr && a.i8_up == nullptr && a.pub_ctr == nullptr && a.T <= kHcMaxWindow) {
+    if (tma_ok && a.i8_down == nullptr && a.i8_up == nullptr && a.pub_ctr == nullptr && a.T <= kHcMaxWindow) {
         hc_fused_read_wide_hc8(a, stream);
         return;
     }
