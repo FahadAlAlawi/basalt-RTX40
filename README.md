@@ -61,7 +61,7 @@ Actual performance depends on memory bandwidth, PCIe transfer speeds, storage pe
 - **Operating System:** Windows 11.
 - **CUDA runtime:** 13.5.
 - **CUDA toolkit:** 13.0.88 (per benchmark metadata).
-- **Build under test:** `Basalt-RTX40-v0.3.6` (the matrix below is the v0.3.6 baseline; the v0.3.7 release notes carry the v0.3.6-to-v0.3.7 A/B).
+- **Build under test:** `Basalt-RTX40-v0.3.6` - the fixed benchmark baseline; each release's notes carry its own A/B against it.
 - **Source tag:** `e315f17f8`.
 - **Executables:** `bin/basalt.exe` and `bin/basalt-bench.exe`.
 
@@ -82,7 +82,7 @@ Actual performance depends on memory bandwidth, PCIe transfer speeds, storage pe
 
 ## 1. Benchmark
 
-All numbers measured on the hardware described above, using the v0.3.6 tree (`Basalt-RTX40-v0.3.6`, tag `e315f17f8`) and the corresponding `bin/basalt.exe` / `bin/basalt-bench.exe` binaries. v0.3.7's own comparison against this baseline is in its release notes; v0.3.8 restores the v0.3.6 decode path on Ada (0.7.3's 16-bit expert tiles measured ~18% slower here), so the decode column above is again the expected figure.
+All numbers measured on the hardware described above, with the benchmark baseline `Basalt-RTX40-v0.3.6` (tag `e315f17f8`) and its `bin/basalt.exe` / `bin/basalt-bench.exe`. That baseline is fixed on purpose: release notes record each version's own A/B against it, so a change that moves a decode or prefill path is called out there rather than re-baselining this table.
 
 | Setting | Value |
 |:--|:--|
