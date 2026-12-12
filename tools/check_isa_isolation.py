@@ -50,7 +50,11 @@ def scan(tool, obj):
     for line in out.splitlines():
         m = re.match(r"[0-9a-f]+ <(.+)>:", line)
         if m:
-            sym = m.group(1)
+            # GNU objdump prints an MSVC COFF line label (`$LN<n>`) as a symbol header.  It is not a function:
+            # taking it as one splits a function's `__isa_available` test away from the instructions it guards,
+            # which reads every runtime-guarded vector loop as unguarded.  Labels keep the enclosing function.
+            if not m.group(1).startswith("$"):
+                sym = m.group(1)
         elif sym and "__isa_available" in line:
             guarded.add(sym)
         elif sym and EVEX.match(line):
